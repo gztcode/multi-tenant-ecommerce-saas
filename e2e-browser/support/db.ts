@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 
+import { createPrismaAdapter } from '../../api/src/common/db/prisma-adapter';
 import { DATABASE_URL } from './env';
 
 /**
@@ -13,18 +14,13 @@ import { DATABASE_URL } from './env';
  * 夹具全部用 `upsert`（tenant 按 subdomain、order 按 orderNo），
  * 所以 CI 的 `retries: 1` 重跑、本地反复跑都不会冲突。
  *
- * ⚠️ **必须无条件覆盖 `DATABASE_URL`**：`import '@prisma/client'` 在模块加载时就会
- * 读 `api/.env`（生成的客户端把它的路径写死在 `relativeEnvPaths` 里），把
- * `process.env.DATABASE_URL` 指向**开发库**。本地有 `api/.env` 时，写成
- * `??=`（只在未设置时才赋值）就永远不生效 —— 夹具静默写进开发库，
- * 表现为 4 条依赖夹具的用例稳定红、而 CI 全绿（CI 没有 `api/.env`）。
- * import 会被提升到模块顶部，所以这行赋值一定在 `@prisma/client` 加载之后、
- * `new PrismaClient()` 之前执行，客户端拿到的就是这里的值。
+ * ⚠️ **连接串必须显式传给驱动适配器**（Prisma 7 起内置查询引擎已移除）：
+ * 显式传常量 `DATABASE_URL`，客户端连的就一定是 `ecommerce_browser`，
+ * 不受本地 `api/.env`（指向开发库）影响。写成从 `process.env` 读则会踩到
+ * 「本地静默写进开发库、CI 全绿」的坑 —— 那种错只有在本地复跑时才会暴露。
  */
 
-process.env.DATABASE_URL = DATABASE_URL;
-
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ adapter: createPrismaAdapter(DATABASE_URL) });
 
 /** 与 `api/prisma/seed.ts` 的示例店铺对齐 */
 const DEMO_SUBDOMAIN = 'demo';
