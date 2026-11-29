@@ -496,6 +496,11 @@ FAIL 时终端会打印末尾 30 行。脚本结束会打印一张 markdown 汇�
   `CI_LOCAL_VITEST_MAX_WORKERS` / `CI_LOCAL_PLAYWRIGHT_WORKERS` 可覆盖）——
   这是**同一口径**，不是放宽：CI 上本来就只有这么多并发。
 - **MinIO**：CI 的 e2e job 用 `docker run` 起一个临时 MinIO；本机复用已在跑的那个。
+- **内存**：e2e 与镜像构建是最吃资源的四项。本机 8GB 内存时把它们和别的 job 挤在
+  一次 `--full` 里跑，OrbStack 的虚拟机会被压死（症状：`orb status` 变 `Stopped`、
+  docker socket 消失、api 侧刷 `ECONNREFUSED 127.0.0.1:16380`、e2e 卡住不结束）。
+  遇到这种先 `orb start` 把容器拉回来，再用 `--job <名字>` 单独重跑那一行 ——
+  **那是环境崩溃，不是代码失败**，别去调产品里的超时常量。
 - **镜像构建要容器能出网**：`images` 四项在 `docker build` 里跑 `apk add` 与 `npm ci`，
   CI runner 上容器直连外网；本机 OrbStack 的容器 DNS 时不时不可用（宿主代理把解析吃掉），
   `apk` 会报 `DNS: transient error` 直接失败。脚本会先探测容器能否解析外网域名，
