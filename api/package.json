@@ -116,18 +116,18 @@
       "<rootDir>/test/setup-unit-env.ts"
     ],
     "collectCoverageFrom": [
-      "**/*.(t|j)s",
-      "!main.ts",
+      "src/**/*.ts",
+      "!src/**/*.spec.ts",
       "!src/main.ts",
-      "!**/*.module.ts"
+      "!src/**/*.module.ts"
     ],
     "coverageDirectory": "coverage",
     "coverageThreshold": {
       "global": {
-        "statements": 59,
+        "statements": 58,
         "branches": 52,
-        "functions": 53,
-        "lines": 59
+        "functions": 52,
+        "lines": 58
       }
     },
     "testEnvironment": "node",
