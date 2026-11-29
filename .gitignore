@@ -42,3 +42,7 @@ coverage-e2e/
 infra/backups/
 infra/backup.log
 test-results/
+playwright-report/
+
+# 本地 CI 门禁的日志目录（见 scripts/ci-local.sh）
+ci-local-logs/
