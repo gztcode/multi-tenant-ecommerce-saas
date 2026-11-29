@@ -1,0 +1,31 @@
+-- Order 补 (status, payExpiresAt) 索引（P0-2：超时关单兜底扫描）。
+--
+-- 背景：支付超时关单的正路是「下单后投一个延迟任务」，投递失败只打日志，
+-- 订单会永远停在 PENDING_PAYMENT，预占的库存与优惠券永久回不来。
+-- 兜底扫描（`OrderTimeoutScanService.scanOnce()`，以及补偿 worker 里
+-- 委托给它的 `releaseStuckOrders()`）要跨租户查：
+--
+--   SELECT ... FROM "orders"
+--    WHERE "status" = 'PENDING_PAYMENT' AND "payExpiresAt" < $1
+--    ORDER BY "payExpiresAt" ASC
+--    LIMIT 100;
+--
+-- 原先 orders 上只有 (tenantId, customerId, status) 与 (tenantId, createdAt)
+-- 两条索引：前者的前导列是 tenantId，扫描不带租户条件用不上；后者同理。
+-- 这条查询只能 Seq Scan 全表再 top-N 排序，而 orders 是增长最快的表。
+--
+-- 索引设计：
+--   - `status` 在前 —— 等值条件打头，选择性最好的那一列放在最左；
+--   - `payExpiresAt` 在后 —— 范围条件（`< cutoff`）与 `ORDER BY payExpiresAt`
+--     都能走索引，不需要额外的 Sort 节点。
+--   - 方向取升序：btree 支持反向扫描，将来若有 DESC 的查询也不用补索引。
+--
+-- ⚠️ **刻意不带 tenantId 前缀**：扫描是跨租户的（所有租户的卡单一起捡），
+--    带上前缀反而用不上。租户侧自己的订单列表走的是既有的两条索引。
+--
+-- ⚠️ 生产上线注意：普通 `CREATE INDEX` 会拿 SHARE 锁，**阻塞 orders 的
+--    INSERT/UPDATE**。orders 表大的话请在低峰期执行，或先手工（事务外）跑
+--    `CREATE INDEX CONCURRENTLY "orders_status_payExpiresAt_idx" ...`；
+--    本迁移的 `IF NOT EXISTS` 会自动跳过已存在的索引，不会报「已存在」。
+CREATE INDEX IF NOT EXISTS "orders_status_payExpiresAt_idx"
+  ON "orders"("status", "payExpiresAt");

@@ -164,6 +164,13 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-ecommerce}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-ecommerce-minio-secret}
       MEDIA_MAX_SIZE: ${MEDIA_MAX_SIZE:-5242880}
+      # ---- 订单支付超时的兜底扫描（P0-2）----
+      # 默认值就是推荐值（周期 60 秒 / 宽限期 60 秒 / 每轮 100 单）。
+      # ⚠️ 周期设 0 = 关闭扫描，生产不要关：投递丢失的订单只能靠它救。
+      # 详见 docs/architecture.md「后台周期任务」。
+      ORDER_TIMEOUT_SCAN_INTERVAL_MS: ${ORDER_TIMEOUT_SCAN_INTERVAL_MS:-60000}
+      ORDER_TIMEOUT_SCAN_GRACE_MS: ${ORDER_TIMEOUT_SCAN_GRACE_MS:-60000}
+      ORDER_TIMEOUT_SCAN_MAX_PER_ROUND: ${ORDER_TIMEOUT_SCAN_MAX_PER_ROUND:-100}
       # ---- 支付 / 出款渠道（阶段 6a）----
       # ⚠️ 这里**故意不设置** PAYMENT_ENABLED_CHANNELS / PAYOUT_ENABLED_CHANNELS：
       #    NODE_ENV=production 时启用 fake / fake-payout 会让 api 启动即失败

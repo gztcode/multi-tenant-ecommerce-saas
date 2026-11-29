@@ -610,6 +610,9 @@ model Order {
   // ⚠️ 幂等键的部分唯一索引由迁移手写，不在 schema 里声明。
   @@index([tenantId, customerId, status])
   @@index([tenantId, createdAt])
+  // 支付超时兜底扫描（P0-2）：跨租户找「已过 payExpiresAt 仍待支付」的订单，
+  // 所以 status 打头（不带 tenantId 前缀 —— 扫描本来就跨租户）。
+  @@index([status, payExpiresAt])
   @@map("orders")
 }
 

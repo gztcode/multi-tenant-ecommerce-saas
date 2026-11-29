@@ -1,13 +1,11 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { OrderStatus } from '@prisma/client';
 import { COMPENSATION_QUEUE } from '../../common/queue/queue.constants';
 import {
   platformScope,
-  runForTenant,
   tenantContext,
 } from '../../common/tenant/tenant-context';
 import { TenantPrismaService } from '../../common/tenant/tenant-prisma.service';
-import { OrderTimeoutService } from '../order/order-timeout.service';
+import { OrderTimeoutScanService } from '../order/order-timeout-scan.service';
 import { QueueService } from '../queue/queue.service';
 import { PaymentService } from './payment.service';
 import { eventFromRow } from './webhook-event-row';
@@ -38,13 +36,15 @@ const MAX_PER_ROUND = 100;
  * 2. **丢失的超时释放**：超时释放是靠**队列里的 delayed job** 做的
  *    （下单后投一个 15 分钟后的任务）。投递失败时没人知道 →
  *    订单永远卡在待支付、库存永久卡在预占。
+ *    ⚠️ 这一路的实现已**搬到 `OrderTimeoutScanService`**（`modules/order`），
+ *    本服务只保留 `releaseStuckOrders()` 作为委托入口。
  *
  * ## 扫描在平台作用域下做，写操作回到租户作用域
  *
- * 扫描要跨租户（所有租户的订单与事件），所以跑在 `platformScope()` 下；
- * 真正的写操作（释放订单）要逐条用 `runForTenant` 切回租户作用域 ——
+ * 扫描要跨租户（所有租户的事件），所以跑在 `platformScope()` 下；
+ * 真正的写操作要逐条用 `runForTenant` 切回租户作用域 ——
  * `OrderTimeoutService` 查的是租户作用域的 `Order`，没有上下文会抛
- * `TenantScopeError`。
+ * `TenantScopeError`（这条现在由 `OrderTimeoutScanService` 执行）。
  */
 @Injectable()
 export class CompensationService implements OnModuleInit {
@@ -54,7 +54,7 @@ export class CompensationService implements OnModuleInit {
     private readonly prisma: TenantPrismaService,
     private readonly queue: QueueService,
     private readonly payments: PaymentService,
-    private readonly orderTimeout: OrderTimeoutService,
+    private readonly orderTimeoutScan: OrderTimeoutScanService,
   ) {}
 
   /**
@@ -164,13 +164,17 @@ export class CompensationService implements OnModuleInit {
   /**
    * 补释放「已过支付期限但订单还卡在待支付」的订单。
    *
-   * ⚠️ **为什么需要它**：超时释放是靠**队列里的 delayed job** 做的
-   * （下单后投一个 15 分钟后的任务）。投递失败时没人知道 →
-   * 订单永远卡在待支付、库存永久卡在预占。
+   * ⚠️ **本方法只做委托**：扫描与释放的**唯一实现在
+   * `OrderTimeoutScanService.scanOnce()`**（`modules/order`）——
+   * 那边有宽限期、每轮上限、指标计数与 `logger.warn` 粒度。
+   * 这里保留方法是为了不动补偿 worker 的调用点与既有 e2e。
    *
-   * ⚠️ **与队列里的 job 重复执行**：幂等靠
+   * ⚠️ **为什么不再自己扫一遍**：两份「扫过期订单」的实现会各自漂移
+   * （宽限期、限量、指标只加在一边），排查卡单时会看到两个不同的数字。
+   *
+   * ⚠️ **与队列里的 delayed job、与扫描服务自己的定时器重复执行**：幂等靠
    * `releaseExpiredOrderInTx` 里 `transitionInTx(PENDING_PAYMENT → CLOSED)`
-   * 的条件更新 —— 两边只有一个赢 ✅
+   * 的条件更新 —— 几方只有一个赢 ✅
    */
   async releaseStuckOrders(): Promise<{
     /** 扫到的卡住的订单数 */
@@ -180,44 +184,6 @@ export class CompensationService implements OnModuleInit {
     /** 单条处理抛异常的条数 */
     failed: number;
   }> {
-    const now = await this.prisma.databaseNow();
-
-    // ⚠️ **平台作用域下扫** —— 要找所有租户的卡单
-    const orders = await tenantContext.run(platformScope(), async () =>
-      this.prisma.order.findMany({
-        where: {
-          status: OrderStatus.PENDING_PAYMENT,
-          payExpiresAt: { lt: now },
-        },
-        take: MAX_PER_ROUND,
-      }),
-    );
-
-    let released = 0;
-    let failed = 0;
-
-    for (const order of orders) {
-      try {
-        // ⚠️ **必须在该订单的租户上下文里调** ——
-        // `releaseExpiredOrder` 查的是租户作用域的 `Order`，
-        // 没有上下文会抛 `TenantScopeError`。
-        //
-        // ⚠️ **租户 id 来自库里**（可信源），不是客户端提交的。
-        const done = await runForTenant(order.tenantId, async () =>
-          this.orderTimeout.releaseExpiredOrder(order.id),
-        );
-        if (done) {
-          released++;
-        }
-      } catch (error) {
-        failed++;
-        this.logger.warn(
-          `补偿释放订单失败：订单 ${order.orderNo}`,
-          error instanceof Error ? error.stack : undefined,
-        );
-      }
-    }
-
-    return { scanned: orders.length, released, failed };
+    return this.orderTimeoutScan.scanOnce();
   }
 }
