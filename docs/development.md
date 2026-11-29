@@ -113,7 +113,8 @@ npm test --workspace @ecom/browser-e2e   # 登录→加购→下单→假网关�
 
 > 🔒 **e2e 覆盖率是独立的一道棘轮**（`api/test/jest-e2e.json` 的 `coverageThreshold`，
 > 2026-11-27 加，同日改口径）：statements 79 / branches 60 / functions 85 / lines 79。
-> 它只作用于 e2e 配置，和 `api/package.json` 里单测那组（59/52/53/59）互不影响。
+> 它只作用于 e2e 配置；单测那组在 `api/package.json` 的 `jest.coverageThreshold`，
+> 口径与阈值见下面的「单测覆盖率口径」。
 >
 > - **口径（分母只算产品文件）**：`test:cov:e2e` 的 `collectCoverageFrom` 先排除
 >   `src/**/*.module.ts` / `src/main.ts` / `src/**/*.spec.ts`，再排除 11 个
@@ -152,6 +153,32 @@ npm test --workspace @ecom/browser-e2e   # 登录→加购→下单→假网关�
 > 若仍遇到**随机的假失败**，再 `docker compose stop api` 排除。
 > 历史背景见
 > [阶段 3 验收记录 §一](requirements/archive/plans/2026-10-24-plan-03-acceptance.md)。
+
+### 单测覆盖率口径
+
+`npm run test:cov`（CI 的 api job 跑的就是它）带 `api/package.json` 的
+`jest.coverageThreshold` 门禁：statements 58 / branches 52 / functions 52 / lines 58。
+
+- **分母只算产品源码**：`jest.collectCoverageFrom` 为 `src/**/*.ts`，排除
+  `src/**/*.spec.ts`、`src/main.ts`、`src/**/*.module.ts`。**不排除「单测没覆盖到」
+  的产品文件** —— controller / DTO / worker 这类主要靠 e2e 覆盖的文件仍留在分母里，
+  如实反映单测缺口（目前仍有相当一部分文件恒 0%），不要为了让数字好看把它们剔掉。
+  `src/load-env.ts` 与 `src/common/config/load-env.ts` 是启动副作用模块，虽只有几行
+  语句，但同属产品源码，保留。
+- **旧口径为什么失真**：`**/*.(t|j)s` 以 `api/` 为根，把 `api/test/**`（含所有
+  `*.spec.ts` 自身）、`prisma/seed.ts`、`scripts/*.ts` 都算进分母 —— spec 在测试运行时
+  必然执行，等于用测试抬高覆盖率；脚本与 seed 单测永不加载、恒 0%，又把整体拉低。
+  新旧阈值没有可比性。
+- **算式**：按 CI 的 2 核 runner 等效并发（`maxWorkers=1`）跑两遍 `npm run test:cov`，
+  两遍均为 `60.39 / 54.35 / 54.6 / 60.62`，向下取整再减 2 个点（60-2=58、54-2=52、
+  54-2=52、60-2=58）。只许**上调**，下调阈值等同于允许覆盖率倒退。
+- **分母规模**现场数，不写死：
+  `find src -name '*.ts' ! -name '*.spec.ts' ! -name '*.module.ts' ! -name 'main.ts'`
+  —— 纯类型文件没有可执行语句，Istanbul 不会计入。
+- **反向证明**（2026-11-29 实测）：阈值临时改 99 → 套件全绿仍四项报
+  `does not meet "global" threshold`、退出码 1；临时挪走
+  `payout-reconciliation.service.spec.ts` → `58.19 / 52.69 / 51.88 / 58.34`，
+  functions 跌破 52、退出码 1。
 
 三个前端各自 `npx tsc --noEmit && npm run lint && npm run build`。
 **三个前端都有单元测试**（Vitest；各端用例数以 `npx vitest list` 为准）：
