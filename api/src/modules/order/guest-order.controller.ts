@@ -26,9 +26,29 @@ import { GuestOrderLookupDto } from './dto/guest-order-lookup.dto';
  *
  * ## 防爆破
  *
- * 猜 (orderNo, phone) 组合的主要手段是穷举手机号。这里加一道
- * 失败计数：同一 `来源 IP × 订单号` 10 分钟内失败 5 次后熔断，
- * 成功即清零。计数在 Redis 里（见 `GuestLookupThrottleService`）。
+ * 猜 (orderNo, phone) 组合的主要手段是穷举手机号。这里加**两道**失败计数：
+ *
+ * 1. **「来源 IP × 订单号」**：同一来源对同一订单号 10 分钟内失败 5 次后熔断，
+ *    成功即清零。
+ * 2. **「来源 IP」全局**（安全审计 L6 补）：同一来源 10 分钟内失败**总量**
+ *    达到 30 次后熔断，**不论订单号换成什么**。
+ *
+ * ⚠️ **第 2 道为什么必须有**：第 1 道只按订单号隔离计数，
+ *    **换一个订单号计数就归零**。攻击者只要轮换订单号，
+ *    就能对同一批手机号无限次尝试，永远碰不到 5 次的阈值。
+ *    第 1 道挡「盯死一个订单号猜手机号」，第 2 道挡「换订单号持续枚举」。
+ *
+ * ⚠️ **两道闸用同一套措辞**（都是 429 +「尝试次数过多，请 10 分钟后再试」）：
+ *    命中哪一道、还是根本没进查单，爆破者都看不出来，
+ *    免得「订单号维度已封但全局维度没封」被当成探测工具。
+ *
+ * 计数在 Redis 里（见 `GuestLookupThrottleService`）。
+ *
+ * ### 成功查询不计入全局闸
+ *
+ * 成功说明这组 (订单号, 手机号) 是对的，没有消耗爆破额度，
+ * 不该惩罚共享出口 IP 的正常用户；⚠️ 但成功也**不清**全局计数——
+ * 否则攻击者用一组自己下单得到的合法组合就能反复重置配额。
  *
  * ### 来源 IP 必须可信（这一步单独修过一次）
  *
@@ -75,6 +95,14 @@ export class GuestOrderController {
     paidAt: Date | null;
   }> {
     const ip = request.ip;
+    // ⚠️ 两道闸：全局 IP 维度（换订单号持续枚举）+ 订单号维度（盯死一个订单号）。
+    //    命中任一即熔断，**两处措辞完全一致**，不给爆破者区分信号。
+    if (await this.throttle.isIpBlocked(ip)) {
+      throw new HttpException(
+        '尝试次数过多，请 10 分钟后再试',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     if (await this.throttle.isBlocked(ip, dto.orderNo)) {
       throw new HttpException(
         '尝试次数过多，请 10 分钟后再试',

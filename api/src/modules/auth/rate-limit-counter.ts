@@ -1,10 +1,12 @@
-/** 一条限流规则 */
-export interface RateLimitRule {
-  /** 窗口内允许的次数上限；计数达到它即视为超限 */
-  max: number;
-  /** 窗口长度（毫秒），从窗口内**第一次**计数起算 */
-  windowMs: number;
-}
+import type { RateLimitRule } from '../../common/rate-limit/rate-limit-rule';
+
+/**
+ * 规则类型已移到 `common/rate-limit`（认证侧与游客查单侧共用一份定义）。
+ *
+ * 这里**再导出**一次，是为了让「规则类型」与「进程内计数器」继续从同一个
+ * 模块导入，老的引用不用改；新代码请直接 import `common/rate-limit` 里的。
+ */
+export type { RateLimitRule };
 
 /** 一条计数 */
 interface CounterRecord {

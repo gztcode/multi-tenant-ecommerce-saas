@@ -8,6 +8,7 @@ import { LockModule } from './common/lock/lock.module';
 import { PinoLoggerService } from './common/logging/pino-logger.service';
 import { MetricsMiddleware } from './common/metrics/metrics.middleware';
 import { MetricsModule } from './common/metrics/metrics.module';
+import { RateLimitModule } from './common/rate-limit/rate-limit.module';
 import { HealthModule } from './health/health.module';
 import { TenancyModule } from './modules/tenancy/tenancy.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -36,6 +37,9 @@ import { PlatformSettingsApiModule } from './modules/platform-settings/platform-
   imports: [
     MetricsModule,
     LockModule,
+    // 限流的公用计数原语（Redis 固定窗口计数器）。
+    // @Global，业务模块直接注入 RedisWindowCounter，不用各自 import。
+    RateLimitModule,
     HealthModule,
     TenancyModule,
     AuthModule,

@@ -44,8 +44,9 @@ import { GuestLookupThrottleService } from './guest-lookup-throttle.service';
     OrderService,
     OrderTimeoutService,
     OrderTimeoutWorker,
-    // 游客查单的防爆破计数（P1 修复）：计数在 Redis 里，
-    // RedisLockService 由全局的 LockModule 提供，这里不用 import。
+    // 游客查单的防爆破计数（P1 修复；安全审计 L6 补 IP 全局维度）：
+    // 计数在 Redis 里，计数原语 RedisWindowCounter 由全局的 RateLimitModule
+    // 提供，RedisLockService 由全局的 LockModule 提供，这里都不用 import。
     GuestLookupThrottleService,
   ],
   exports: [OrderService, OrderInventoryService, OrderTimeoutService],
