@@ -163,6 +163,54 @@ jobs:
       #    用例里的 `nginx -t` 会真跑（本地没 docker 时才跳过）。
       - run: node --test infra/nginx/prod-conf.render.test.mjs
 
+  # 四份部署 Dockerfile 的真构建校验。
+  # 为什么需要：Dockerfile 里的 COPY 路径、`npm ci --workspace` 参数、
+  # prisma generate、prisma.config.ts 这类新增文件的拷贝范围，只有真构建
+  # 才能发现改坏 —— 其余 10 个 job 都跑在 runner 自带 Node 上，一个
+  # Dockerfile 都没碰过（prisma 7 升级就动过 api/Dockerfile，当时只能靠
+  # 「runner 阶段等价验证」，而不是真构建）。
+  # ⚠️ 只构建：不推送镜像、不登录 registry、不加扫描工具。
+  images:
+    runs-on: ubuntu-latest
+    # 单个矩阵腿的超时，防止某个 hung 的 npm ci 拖死整条流水线。
+    timeout-minutes: 25
+    strategy:
+      # 四个镜像互相独立：一个失败不取消其余，一次看到所有坏掉的镜像。
+      fail-fast: false
+      matrix:
+        include:
+          # ⚠️ context 一律是**仓库根**：compose 里四个服务都是 `context: ..`
+          #    （npm workspaces 之后根 lockfile 与 packages/frontend-shared
+          #    都要进构建上下文），照抄 infra/docker-compose.yml 的 build 段。
+          - name: api
+            dockerfile: api/Dockerfile
+          - name: storefront
+            dockerfile: storefront/Dockerfile
+          - name: merchant-admin
+            dockerfile: merchant-admin/Dockerfile
+          - name: platform-admin
+            dockerfile: platform-admin/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建 ${{ matrix.name }} 镜像
+        run: |
+          start=$(date +%s)
+          docker build --progress=plain \
+            -f "${{ matrix.dockerfile }}" \
+            -t "ci-${{ matrix.name }}:${{ github.sha }}" .
+          end=$(date +%s)
+          echo "### ${{ matrix.name }}：$((end - start)) 秒" >> "$GITHUB_STEP_SUMMARY"
+      # compose 的 env 插值语法、服务定义改坏也要能红。矩阵里只跑一次。
+      - name: 校验生产 compose 配置
+        if: matrix.name == 'api'
+        env:
+          # ⚠️ prod overlay 的 nginx 用 `${BASE_DOMAIN:?...}` 强制必填。
+          #    这里只是让插值校验通过，明显是 CI 占位值，不代表生产域名/凭据；
+          #    这一步只跑 `config`（纯解析），不启动任何服务、不连外部依赖。
+          BASE_DOMAIN: ci-placeholder.example.com
+        run: |
+          docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml config > /dev/null
+
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
