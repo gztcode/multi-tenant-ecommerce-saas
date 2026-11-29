@@ -158,6 +158,14 @@ cd infra && docker compose up -d --build
   护栏：`api/src/common/db/tx-boundary-scanner.spec.ts` 扫全仓，新增违规即 CI 红；
   `cd api && npm run scan:tx-boundary` 看当前清单。豁免必须写明理由（`tx-boundary-exemptions.ts`），
   锚点用「文件 + 方法名 + 表达式」，**不用行号**（会漂移）。
+- **出款单号会撞**：出款单号 = `PAY` + 14 位秒级时间戳 + 8 位随机数，
+  `payouts.payoutNo` 上是**全局**唯一索引。同一秒里建两张单就可能撞号
+  （「申请 → 撤回 → 再申请」两次建单常常落在同一秒，而撤回只改状态、**旧行还在表里**）。
+  撞号**必须换号重试**（`PayoutStateService.apply` 的重试循环；靠 `isPayoutNoViolation` 区分
+  「撞单号」与「撞活跃周期单那条部分唯一索引」，它同时认 Prisma 6 的 `meta.target`
+  与 Prisma 7 的 `meta.driverAdapterError.cause.constraint.index`）——
+  **不要把 P2002 原样抛出**，那会变成钱路径上的 500。
+  同类的 `generateStatementNo` / `generateInvoiceNumber` 已有重试循环，但随机后缀仍只有 4 位。
 - 文案、注释、测试名、commit message 一律**简体中文**；commit 用中文 conventional commits
   （`feat(api): ...` / `fix(front): ...`）。计划约定在当前分支 `gzt/电商项目` 直接提交，docs 改动单独 commit。
 

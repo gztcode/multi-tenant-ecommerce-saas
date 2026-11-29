@@ -17,6 +17,7 @@ import { QueueService } from '../queue/queue.service';
 import { PayoutQueryService } from './payout-query.service';
 import {
   generatePayoutNo,
+  isPayoutNoViolation,
   PayoutView,
   PlatformPayoutView,
 } from './payout-types';
@@ -33,8 +34,21 @@ import {
   Payout,
   PayoutKind,
   PayoutStatus,
+  Prisma,
   SettlementStatus,
 } from '@prisma/client';
+
+/**
+ * 建出款单时「撞单号」最多重试几次。
+ *
+ * ⚠️ **为什么需要它**：`payouts.payoutNo` 上有**全局**唯一索引，
+ *    而单号是「秒级时间戳 + 随机后缀」—— 同一秒里建两张单就有可能撞号。
+ *    撞号是可预期的偶发，不是业务失败 → 换号重试。
+ *
+ * ⚠️ **为什么是 5**：单号后缀空间 1e8，连撞 5 次的概率约 1e-40；
+ *    真撞满说明随机源有问题，此时抛 409 而不是继续空转。
+ */
+const MAX_PAYOUT_NO_ATTEMPTS = 5;
 
 /**
  * PayoutStateService —— 自 PayoutService（原 2000+ 行巨石）按职责拆出的部分（阶段 11）。
@@ -207,12 +221,22 @@ export class PayoutStateService {
       );
     }
 
-    const payoutNo = generatePayoutNo(now);
-    let created: Payout;
-    try {
-      created = await this.prisma.$transaction(async (tx) => {
-        const payout = await tx.payout.create({
-          data: {
+    // ⚠️ **建单是「撞了就换号重试」，不是「撞了就抛 500」**：
+    //    `payouts.payoutNo` 上有全局唯一索引，而单号是「秒级时间戳 + 随机后缀」，
+    //    同一秒里建两张单就会撞号（详见 catch 分支里的注释）。
+    //    旧实现把「撞号」原样抛出 → P2002 冒到全局异常过滤器 → **500**，
+    //    商家在钱路径上只看到「服务器内部错误」。
+    //
+    // ⚠️ **重试上限**：单号后缀的空间是 1e8，连撞 5 次的概率约 1e-40；
+    //    真撞满说明随机源出了问题 —— 那时抛 409（可重试）也比抛 500 好。
+    let created: Payout | null = null;
+    // ⚠️ **记住第一个错误**：重试耗尽后要原样抛出它（见循环后面的注释）。
+    let firstViolation: Error | null = null;
+    for (let attempt = 1; attempt <= MAX_PAYOUT_NO_ATTEMPTS; attempt++) {
+      const payoutNo = generatePayoutNo(now);
+      try {
+        created = await this.insertPayout(
+          {
             tenantId,
             payoutNo,
             kind,
@@ -238,45 +262,109 @@ export class PayoutStateService {
             //    否则会出现「密文是新的、版本号是 0」的错配。
             snapshotEncryptionVersion: account.encryptionVersion,
           },
-        });
-        // ⚠️ **申请时就固定纳入的流水**（设计 D7）：
-        // 审批期间又来一笔流水时，出款范围不悄悄变化。
-        await tx.payoutEntry.createMany({
-          data: amounts.entryIds.map((entryId) => ({
-            payoutId: payout.id,
-            entryId,
-          })),
-        });
-        return payout;
-      }, transactionOptions());
-    } catch (error) {
-      // ⚠️ **并发申请会撞唯一索引**：`payouts` 的「同一商家同一周期一张活跃单」
-      // 是**部分唯一索引**（`WHERE status NOT IN ('REJECTED','CANCELLED')`）——
-      // **Prisma 的 schema 层感知不到它**（`@@unique` 表达不了 WHERE 子句，
-      // 它只存在于迁移 SQL 里）。两个并发申请会**同时**通过上面的前置查，
-      // 然后其中一个撞索引 → P2002。
-      //
-      // ⚠️ **不能把 P2002 当错误抛出去**：对商家来说「你已经申请过了」
-      // 不是失败。→ 重新查一次，拿到对方刚建的那张，幂等返回。
-      if (!isUniqueViolation(error)) {
-        throw error;
+          amounts.entryIds,
+        );
+        break;
+      } catch (error) {
+        // ⚠️ **并发申请会撞唯一索引**：`payouts` 的「同一商家同一周期一张活跃单」
+        // 是**部分唯一索引**（`WHERE status NOT IN ('REJECTED','CANCELLED')`）——
+        // **Prisma 的 schema 层感知不到它**（`@@unique` 表达不了 WHERE 子句，
+        // 它只存在于迁移 SQL 里）。两个并发申请会**同时**通过上面的前置查，
+        // 然后其中一个撞索引 → P2002。
+        //
+        // ⚠️ **不能把 P2002 当错误抛出去**：对商家来说「你已经申请过了」
+        // 不是失败。→ 重新查一次，拿到对方刚建的那张，幂等返回。
+        if (!isUniqueViolation(error)) {
+          throw error;
+        }
+        // ⚠️ **Prisma 的 P2002 一定是 Error 实例**（`PrismaClientKnownRequestError`），
+        //    这里收窄类型只为过 `only-throw-error` 规则。
+        firstViolation ??= error as Error;
+
+        // ⚠️ **撞的是「出款单号」那个全局唯一索引**（`payouts_payoutNo_key`）：
+        //    单号是「秒级时间戳 + 随机后缀」，同一秒里建两张单就有可能撞号 ——
+        //    「申请 → 撤回 → 再申请」两次建单**常常落在同一秒**，
+        //    而撤回只把旧单改成 `CANCELLED`（**旧行还在表里**）→ 第二次必撞。
+        //
+        //    撞号**不是**业务失败 → **换个号继续建**（下一轮循环重新生成单号）。
+        //    旧实现把它原样抛出 → P2002 冒到全局异常过滤器 → **500**，
+        //    商家在钱路径上只看到「服务器内部错误」。
+        if (isPayoutNoViolation(error)) {
+          this.logger.warn(
+            `出款单号撞号（${payoutNo}），换号重试` +
+              `（第 ${attempt}/${MAX_PAYOUT_NO_ATTEMPTS} 次）`,
+          );
+          continue;
+        }
+
+        // ⚠️ **撞的不是单号** → 先查事实：并发申请建的那张活跃单在不在？
+        //    在 → 幂等返回它（不报错）。
+        const raced =
+          (await this.findActivePayout(period.from, PayoutKind.NORMAL)) ??
+          (await this.findActivePayout(period.from, PayoutKind.SUPPLEMENT));
+        if (raced) {
+          return this.query.toView(raced);
+        }
+
+        // ⚠️ **认不出撞了哪个索引，也没有活跃单**：
+        //    不同驱动的 P2002 形状不一致（Prisma 6 的 `meta.target` /
+        //    Prisma 7 的 `meta.driverAdapterError.cause.constraint.index`），
+        //    万一认不出「单号」那条索引，**换号很可能就是修复** → 先换号重试。
+        //
+        //    ⚠️ **重试耗尽后原样抛出第一个错误**（见循环后面）——
+        //    不能把「真实原因」掩盖成「生成结算单号失败」这种误导性文案。
+        this.logger.warn(
+          `出款建单撞唯一索引（认不出索引名），换号重试` +
+            `（第 ${attempt}/${MAX_PAYOUT_NO_ATTEMPTS} 次）`,
+        );
       }
-      const raced =
-        (await this.findActivePayout(period.from, PayoutKind.NORMAL)) ??
-        (await this.findActivePayout(period.from, PayoutKind.SUPPLEMENT));
-      if (!raced) {
-        // ⚠️ **撞的不是活跃周期那条索引**（例如 `payoutNo` 撞了）
-        //    → 原样抛出，**不伪装成「重复申请」**。
-        throw error;
-      }
-      return this.query.toView(raced);
     }
 
-    this.logger.log(
-      `出款申请已创建：${payoutNo}（${period.label}，${amounts.netAmount} 分，` +
-        `类型 ${kind}）`,
-    );
-    return this.query.toView(created);
+    if (created) {
+      this.logger.log(
+        `出款申请已创建：${created.payoutNo}（${period.label}，` +
+          `${amounts.netAmount} 分，类型 ${kind}）`,
+      );
+      return this.query.toView(created);
+    }
+
+    // ⚠️ **重试耗尽**（概率约 1e-40 —— 说明随机源出了问题）：
+    // - 明确是撞单号 → 409「请稍后重试」（可重试），**比 500 好**；
+    // - 认不出索引名 → **原样抛出第一个错误**，不掩盖真实原因
+    //   （既有契约：`payout.service.spec.ts` 的「P2002 但补查也查不到活跃单
+    //   → 原样重抛」）。
+    if (firstViolation && !isPayoutNoViolation(firstViolation)) {
+      throw firstViolation;
+    }
+    throw new ConflictException('出款单号生成冲突，请稍后重试');
+  }
+
+  /**
+   * 建出款单 + 纳入明细（**一个事务**）。
+   *
+   * ⚠️ **必须原子**：建单与「固定纳入哪些流水」是同一件事的两面 ——
+   *    只建单不纳明细 → 商家拿到一张没有流水的空单；
+   *    只纳明细不建单 → 明细白占了（该期再也申请不了）。
+   *
+   * ⚠️ **事务回调里只能用 `tx`** —— 回调内（含经方法转调）再借第二条连接
+   *    会把小连接池的写路径互相等死（阶段 10，见 `tx-boundary-scanner`）。
+   */
+  private async insertPayout(
+    data: Prisma.PayoutUncheckedCreateInput,
+    entryIds: string[],
+  ): Promise<Payout> {
+    return this.prisma.$transaction(async (tx) => {
+      const payout = await tx.payout.create({ data });
+      // ⚠️ **申请时就固定纳入的流水**（设计 D7）：
+      // 审批期间又来一笔流水时，出款范围不悄悄变化。
+      await tx.payoutEntry.createMany({
+        data: entryIds.map((entryId) => ({
+          payoutId: payout.id,
+          entryId,
+        })),
+      });
+      return payout;
+    }, transactionOptions());
   }
   /**
    * 商家撤回申请（仅 `REQUESTED` 可撤）。

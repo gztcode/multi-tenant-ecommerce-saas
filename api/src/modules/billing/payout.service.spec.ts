@@ -317,6 +317,21 @@ function fakePrisma(options: {
   account?: ReturnType<typeof payoutAccount> | null;
   /** 事务里的 `create` 要不要抛 P2002 */
   createThrows?: boolean;
+  /**
+   * 事务里的 `create` 抛的错（默认 `uniqueViolation()`，即**认不出索引名**的 P2002）。
+   *
+   * ⚠️ **要能造出「认得出索引名」的 P2002** —— 单号撞号
+   *    （`payouts_payoutNo_key`）与并发撞活跃周期单那条部分唯一索引
+   *    的正确处理完全不同：前者换号重试，后者幂等返回对方建的那张。
+   */
+  createError?: Error;
+  /**
+   * **前几次** `create` 抛错（默认一直抛）。
+   *
+   * ⚠️ **为什么需要**：撞号重试要验的是「第一次撞、第二次成功」，
+   *    一直抛只能验「重试耗尽」。
+   */
+  createThrowsTimes?: number;
   /** 商家信息 */
   tenant?: { name: string; subdomain: string } | null;
   /**
@@ -392,6 +407,16 @@ function fakePrisma(options: {
    * 假 Prisma 要还原这个事实，否则算出来的 jobId 轮次会差 1。
    */
   let repayoutOperationsCreated = 0;
+
+  /**
+   * **每次建单尝试用过的出款单号**（按尝试顺序）。
+   *
+   * ⚠️ **为什么记**：撞号重试的证据是「两次尝试的**单号不同**」——
+   *    只断言「调了几次 create」看不出有没有换号。
+   */
+  const createdPayoutNos: string[] = [];
+  /** 建单尝试了几次（第几次抛错由它决定） */
+  let createAttempts = 0;
 
   const prisma = {
     calls,
@@ -592,16 +617,9 @@ function fakePrisma(options: {
       tx = {
         payout: {
           create: jest.fn<Promise<unknown>, [args?: QueryArgs]>((args) => {
-            if (options.createThrows) {
-              return Promise.reject(uniqueViolation());
-            }
-            if (options.createdPayout) {
-              return Promise.resolve(options.createdPayout);
-            }
-            // ⚠️ **回显建单时的 `kind` 与金额** —— 补差单建出来的单必须是
-            //    SUPPLEMENT 且佣金为 0，固定返回默认值会让断言看着像「建了正常单」。
             const data = args?.data as
               | {
+                  payoutNo?: string;
                   kind?: PayoutKind;
                   receiptAmount?: number;
                   commissionAmount?: number;
@@ -609,6 +627,22 @@ function fakePrisma(options: {
                   entryCount?: number;
                 }
               | undefined;
+            if (typeof data?.payoutNo === 'string') {
+              createdPayoutNos.push(data.payoutNo);
+            }
+            if (options.createThrows) {
+              createAttempts += 1;
+              const limit =
+                options.createThrowsTimes ?? Number.POSITIVE_INFINITY;
+              if (createAttempts <= limit) {
+                return Promise.reject(options.createError ?? uniqueViolation());
+              }
+            }
+            if (options.createdPayout) {
+              return Promise.resolve(options.createdPayout);
+            }
+            // ⚠️ **回显建单时的 `kind` 与金额** —— 补差单建出来的单必须是
+            //    SUPPLEMENT 且佣金为 0，固定返回默认值会让断言看着像「建了正常单」。
             return Promise.resolve(
               payout({
                 kind: data?.kind,
@@ -694,6 +728,8 @@ function fakePrisma(options: {
   return Object.assign(prisma, {
     /** 取事务客户端（断言事务里的调用用） */
     tx: () => tx,
+    /** 每次建单尝试用过的出款单号（按尝试顺序） */
+    createdPayoutNos,
   });
 }
 
@@ -1101,12 +1137,17 @@ describe('申请出款：并发撞唯一索引要幂等，不能变成 500', () 
       payout: null,
       createThrows: true,
     });
-    // ⚠️ **第一次查（前置）查不到，第二次查（补查）查得到**
+    // ⚠️ **前置查三次都查不到**（NORMAL 活跃单 → SUPPLEMENT 活跃单 →
+    //    `PAID` 的正常单），**第四次查（事务里撞索引后的补查）才查得到** ——
+    //    这才是竞态的形状。
+    //
+    // ⚠️ **老写法只让第二次查返回**，那第二次查的是「SUPPLEMENT 活跃单」，
+    //    用例走的是**幂等分支**，压根没进事务 → 撞索引的路径没被覆盖。
     let lookup = 0;
     prisma.payout.findFirst.mockImplementation(() => {
       lookup += 1;
       return Promise.resolve(
-        lookup === 1 ? null : payout({ id: 'payout-raced' }),
+        lookup <= 3 ? null : payout({ id: 'payout-raced' }),
       );
     });
 
@@ -1115,12 +1156,18 @@ describe('申请出款：并发撞唯一索引要幂等，不能变成 500', () 
     const view = await asTenant(() => service.apply({ period: '2025-07' }));
 
     expect(view.id).toBe('payout-raced');
-    expect(prisma.payout.findFirst).toHaveBeenCalledTimes(2);
+    // ⚠️ **前置查了 3 次 + 补查 1 次**
+    expect(prisma.payout.findFirst).toHaveBeenCalledTimes(4);
+    // ⚠️ **建单确实撞了索引**（不是靠前置查直接幂等返回的）
+    expect(prisma.createdPayoutNos).toHaveLength(1);
   });
 
   it('P2002 但补查也查不到活跃单 → 原样重抛（不伪装成「重复申请」）', async () => {
     // ⚠️ **撞的不是活跃周期那条索引**（例如 `payoutNo` 撞了）时，
     //    不能把真实原因掩盖成「你已经申请过了」。
+    //
+    // ⚠️ **重试几次再抛**：认不出索引名时先换号重试（换号很可能就是修复），
+    //    重试耗尽后**原样抛出第一个错误** —— 真实原因不能被掩盖。
     const prisma = fakePrisma({
       receipts: [receipt({ id: 'r-1' })],
       statement: statement({}),
@@ -1140,6 +1187,93 @@ describe('申请出款：并发撞唯一索引要幂等，不能变成 500', () 
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).message).toContain('Unique constraint failed');
     expect(caught).not.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('申请出款：撞出款单号要换号重试，不能变成 500', () => {
+  /**
+   * 造一个 **Prisma 7 形状**的 P2002（索引名在 `driverAdapterError` 里）。
+   *
+   * ⚠️ **必须用真实的错误形状**：Prisma 7 的驱动适配器不再填 `meta.target`，
+   *    索引名只在 `meta.driverAdapterError.cause.constraint.index` 里。
+   */
+  function payoutNoViolation(): Error {
+    return Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            originalCode: '23505',
+            originalMessage:
+              'duplicate key value violates unique constraint "payouts_payoutNo_key"',
+            kind: 'UniqueConstraintViolation',
+            constraint: { index: 'payouts_payoutNo_key' },
+            table: 'payouts',
+          },
+        },
+        modelName: 'Payout',
+        clientVersion: '7.10.1',
+      },
+    });
+  }
+
+  it('撞单号 → 换号重试 → 建单成功（不是 500）', async () => {
+    // ⚠️ **这就是 CI run 46255703365 的形状**：
+    //    「申请 → 撤回 → 再申请」两次建单落在同一秒 → 生成同一个单号 →
+    //    第二次 insert 撞 `payouts_payoutNo_key` → P2002。
+    //
+    // 修之前：P2002 原样抛出 → 全局异常过滤器 → **500「服务器内部错误」**。
+    // 修之后：认出是「撞单号」→ 换个号继续建 → 201。
+    const prisma = fakePrisma({
+      receipts: [receipt({ id: 'r-1' })],
+      statement: statement({}),
+      payout: null,
+      createThrows: true,
+      createThrowsTimes: 1,
+      createError: payoutNoViolation(),
+    });
+
+    const service = makeService(prisma);
+
+    const view = await asTenant(() => service.apply({ period: '2025-07' }));
+
+    // ⚠️ **建了两次**：第一次撞号、第二次换了号成功
+    expect(prisma.createdPayoutNos).toHaveLength(2);
+    // ⚠️ **两次的单号必须不同** —— 这就是「换号」的证据
+    expect(prisma.createdPayoutNos[0]).not.toBe(prisma.createdPayoutNos[1]);
+    // ⚠️ **单号形状不变**（PAY + 14 位时间戳 + 8 位随机）：前端按不透明串展示
+    expect(prisma.createdPayoutNos[1]).toMatch(/^PAY\d{22}$/);
+    // ⚠️ **事务也开了两次**（每次建单一个事务）
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(view.id).toBe('payout-a');
+    expect(view.status).toBe(PayoutStatus.REQUESTED);
+  });
+
+  it('连撞 5 次单号 → 409（可重试），不是 500', async () => {
+    // ⚠️ **重试上限用尽**（概率约 1e-40，说明随机源出了问题）：
+    //    抛 **409**「请稍后重试」—— 钱路径上给一个**可重试**的语义，
+    //    绝不抛 500「服务器内部错误」。
+    const prisma = fakePrisma({
+      receipts: [receipt({ id: 'r-1' })],
+      statement: statement({}),
+      payout: null,
+      createThrows: true,
+      createError: payoutNoViolation(),
+    });
+
+    const service = makeService(prisma);
+
+    let caught: unknown;
+    try {
+      await asTenant(() => service.apply({ period: '2025-07' }));
+    } catch (error) {
+      caught = error;
+    }
+
+    // ⚠️ **重试了 5 次**（`MAX_PAYOUT_NO_ATTEMPTS`）
+    expect(prisma.createdPayoutNos).toHaveLength(5);
+    expect(caught).toBeInstanceOf(ConflictException);
+    expect((caught as Error).message).toContain('出款单号生成冲突');
   });
 });
 

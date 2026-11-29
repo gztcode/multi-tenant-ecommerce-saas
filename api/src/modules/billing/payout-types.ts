@@ -1,4 +1,6 @@
+import { randomInt } from 'node:crypto';
 import { PayoutKind, PayoutStatus, SettlementStatus } from '@prisma/client';
+import { uniqueViolationTargets } from '../../common/errors/unique-constraint';
 
 /**
  * Payout 模块的公共类型与共享 helper（阶段 11 拆分时集中）。
@@ -144,10 +146,47 @@ export interface AvailablePeriodView {
   /** 补差金额（整数分）；`supplementAvailable = false` 时为 null */
   supplementAmount: number | null;
 }
+/**
+ * 出款单号：**形状不变**（`PAY` + 14 位秒级时间戳 + 数字后缀），
+ * 但随机后缀的空间从 1e4 提到 1e8。
+ *
+ * ⚠️ **为什么必须加大空间**：旧实现用 `Math.floor(Math.random() * 10000)`，
+ *    同一秒里建两张单就有 1/10000 的概率撞号。
+ *    「申请 → 撤回 → 再申请」两次建单**常常落在同一秒** →
+ *    撞 `payouts.payoutNo` 上的全局唯一索引 `payouts_payoutNo_key` → P2002。
+ *    撤回只把旧单改成 `CANCELLED`（**旧行还在表里**），
+ *    所以第二次 insert 一定撞 —— 撤回再申请这条路径**必撞**（只要同秒）。
+ *
+ * ⚠️ **为什么换 `crypto.randomInt`**：`Math.random` 不是密码学随机的，
+ *    多实例部署时各自的种子与调用序列可能相关；`randomInt` 无此问题。
+ *
+ * ⚠️ **光靠随机不够**：1e8 的空间把「同秒撞号」压到 1e-8 量级，
+ *    但多实例 + 极端情况仍可能撞上 —— 所以撞号还必须**能被识别并重试**
+ *    （见 `PayoutStateService.apply` 的重试循环）。
+ */
 export function generatePayoutNo(now: Date): string {
   const stamp = now.toISOString().slice(0, 19).replace(/[-:T]/g, '');
-  const random = Math.floor(Math.random() * 10000)
-    .toString()
-    .padStart(4, '0');
+  const random = randomInt(0, 100_000_000).toString().padStart(8, '0');
   return `PAY${stamp}${random}`;
+}
+
+/**
+ * 这个 P2002 是不是「出款单号撞号」。
+ *
+ * ⚠️ **认它是为了分辨两种 P2002**（两者的正确处理完全不同）：
+ * - 撞**单号**（`payouts_payoutNo_key`）→ 换个号重试；
+ * - 撞**活跃周期单**那条部分唯一索引 → 并发申请，幂等返回对方建的那张。
+ *
+ * ⚠️ **Prisma 6 / Prisma 7 的错误形状都认**：
+ * - Prisma 6：`meta.target` 是字段名数组（`['payoutNo']`）；
+ * - Prisma 7（驱动适配器）：索引名在
+ *   `meta.driverAdapterError.cause.constraint.index`（`payouts_payoutNo_key`）。
+ *
+ * ⚠️ **认不出返回 false**：宁可按「不知道撞了什么」处理，也不要猜错 ——
+ *    猜错会把「并发申请」误当成「撞号」，返回一张**根本不存在的**单。
+ */
+export function isPayoutNoViolation(error: unknown): boolean {
+  return uniqueViolationTargets(error).some((target) =>
+    target.includes('payoutNo'),
+  );
 }

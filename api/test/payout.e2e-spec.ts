@@ -12,6 +12,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { AppModule } from '../src/app.module';
+import * as payoutTypes from '../src/modules/billing/payout-types';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
 import { TenantPrismaService } from '../src/common/tenant/tenant-prisma.service';
 import {
@@ -34,8 +35,8 @@ import { createMerchant, unique } from './merchant-fixture';
  * ⚠️ **月份必须已结束**（出款与出结算单都要求周期已过）：
  *   服务层用**数据库的时钟**判定「周期是否结束」，
  *   拿不到未来的月份 → 结算单生成会 400「周期尚未结束」。
- *   本文件用的是 **2025-01、2025-08 ~ 2025-12、2026-01 ~ 2026-09**
- *   —— 都在 2026-10 之前，且避开了 5g 的 `settlement.e2e-spec.ts`
+ *   本文件用的是 **2025-01、2025-08 ~ 2025-12、2026-01 ~ 2026-10**
+ *   —— 都在 2026-11 之前，且避开了 5g 的 `settlement.e2e-spec.ts`
  *   占用的 2024-01 ~ 2025-07（尤其是它**批量出单**的 2024-10 / 2024-12 /
  *   2025-04 —— 那个月本文件一旦有商家的抽佣流水，它断言的
  *   「这一期恰好几张单」就会被本文件带偏）。
@@ -685,6 +686,76 @@ describe('出款 (e2e)', () => {
     expect(second.status).toBe(PayoutStatus.REQUESTED);
     expect(second.id).not.toBe(first.id);
     expect(second.netAmount).toBe(45000);
+  });
+
+  it('⚠️ P1（真链路）：单号撞唯一索引 → 换号重试 → 再申请 → 成功（不是 500）', async () => {
+    // ⚠️ **这是 CI run 46255703365 的真实故障**：同一秒内两次建单
+    //    生成了**同一个出款单号** → 第二次 insert 撞 `payouts.payoutNo`
+    //    上的全局唯一索引 `payouts_payoutNo_key` → P2002。
+    //
+    //    旧实现把 P2002 原样抛出 → 全局异常过滤器 → **500「服务器内部错误」**，
+    //    而这里是**钱路径**（商家申请出款）。
+    //
+    // ⚠️ **为什么要固定单号**：撞号是概率事件（单号后缀空间 1e8），
+    //    靠随机**测不出来** —— 本地跑 20 轮也不会红。
+    //    → 这里把**第二次**建单用的单号**强行固定成第一次的**，
+    //    把偶发故障变成**确定性复现**（旧实现在这里必红 500）。
+    const adminToken = await loginPlatformAdmin();
+    const period = month('2026-10');
+    const { merchant } = await setupMerchantWithPeriod(adminToken, period, {
+      receiptAmount: 80000,
+      commissionAmount: 8000,
+    });
+
+    // ⚠️ **把单号生成器换成「第二次返回第一次的号」**：
+    //    第一次照常生成 → 第二次撞号 → 服务层必须**换号重试**。
+    const realGenerate = payoutTypes.generatePayoutNo;
+    let firstNo = '';
+    let generateCalls = 0;
+    const spy = jest
+      .spyOn(payoutTypes, 'generatePayoutNo')
+      .mockImplementation((now: Date) => {
+        generateCalls += 1;
+        if (generateCalls === 1) {
+          firstNo = realGenerate(now);
+          return firstNo;
+        }
+        // ⚠️ **第二次故意撞号**（与撤回后重新申请的历史形态一致）
+        if (generateCalls === 2) {
+          return firstNo;
+        }
+        return realGenerate(now);
+      });
+
+    try {
+      // ---- ① 申请 ----
+      const first = await apply(merchant.token, period.label);
+      expect(first.status).toBe(PayoutStatus.REQUESTED);
+      // ⚠️ **单号生成器确实被接管了**（否则这条用例就是假绿）
+      expect(first.payoutNo).toBe(firstNo);
+
+      // ---- ② 撤回（制造「旧行还在表里」的前提）----
+      const cancelled = await http(app)
+        .delete(`/api/v1/merchant/payouts/${first.id}`)
+        .set('authorization', `Bearer ${merchant.token}`)
+        .expect(200);
+      expect((cancelled.body as PayoutBody).status).toBe(
+        PayoutStatus.CANCELLED,
+      );
+
+      // ---- ③ 再申请 → 必须成功（不是 500）----
+      const second = await apply(merchant.token, period.label);
+      expect(second.status).toBe(PayoutStatus.REQUESTED);
+      expect(second.id).not.toBe(first.id);
+      // ⚠️ **必须换了一个号** —— 撞号后重试的直接证据
+      expect(second.payoutNo).not.toBe(first.payoutNo);
+      expect(second.netAmount).toBe(72000);
+      // ⚠️ **重试真的发生了**：第 1 次申请用掉 1 个号，
+      //    第 2 次申请至少要 2 个号（撞号的那个 + 换号后的那个）
+      expect(generateCalls).toBeGreaterThanOrEqual(3);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   // ============================================================
