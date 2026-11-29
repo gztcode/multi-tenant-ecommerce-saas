@@ -214,6 +214,9 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-auth-secret-at-least-32-chars}
       AUTH_URL: http://localhost:3001
       AUTH_TRUST_HOST: 'true'
+      # CSP 的媒体来源白名单：商品图要从这里加载，商家后台还直传到这里。
+      # 与 api 的 MINIO_PUBLIC_URL 保持一致（同一个对象存储入口）。
+      MEDIA_ORIGINS: ${MINIO_PUBLIC_URL:-http://localhost:19000}
     ports:
       - '127.0.0.1:${STOREFRONT_PORT:-3001}:3000'
     healthcheck:
@@ -241,6 +244,9 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-auth-secret-at-least-32-chars}
       AUTH_URL: http://localhost:3002
       AUTH_TRUST_HOST: 'true'
+      # CSP 的媒体来源白名单：商品图要从这里加载，商家后台还直传到这里。
+      # 与 api 的 MINIO_PUBLIC_URL 保持一致（同一个对象存储入口）。
+      MEDIA_ORIGINS: ${MINIO_PUBLIC_URL:-http://localhost:19000}
     ports:
       - '127.0.0.1:${MERCHANT_ADMIN_PORT:-3002}:3000'
     healthcheck:
@@ -268,6 +274,9 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-auth-secret-at-least-32-chars}
       AUTH_URL: http://localhost:3003
       AUTH_TRUST_HOST: 'true'
+      # CSP 的媒体来源白名单：商品图要从这里加载，商家后台还直传到这里。
+      # 与 api 的 MINIO_PUBLIC_URL 保持一致（同一个对象存储入口）。
+      MEDIA_ORIGINS: ${MINIO_PUBLIC_URL:-http://localhost:19000}
     ports:
       - '127.0.0.1:${PLATFORM_ADMIN_PORT:-3003}:3000'
     healthcheck:

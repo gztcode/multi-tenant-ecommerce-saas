@@ -18,6 +18,15 @@ export const metadata: Metadata = {
   description: "多租户电商 SaaS 平台 · 消费者店铺前台",
 };
 
+/**
+ * ⚠️ **必须动态渲染**：CSP 走的是「每个请求一个新 nonce」，Next 自己生成的
+ *    内联脚本要带上这个 nonce 才会被浏览器放行。静态预渲染的 HTML 在**构建期**
+ *    就把内联脚本烤死了，拿不到请求时的 nonce → 浏览器按 CSP 拦掉 → 页面不响应。
+ *    本仓库绝大多数路由本来就要查库/调接口（已经是动态渲染），这里只是把
+ *    `/_not-found` 这类静态路由也拉齐。
+ */
+export const dynamic = "force-dynamic";
+
 export default function RootLayout({
   children,
 }: Readonly<{
