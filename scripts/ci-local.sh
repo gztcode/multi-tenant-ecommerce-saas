@@ -62,6 +62,7 @@ API_DB="${CI_LOCAL_API_DB:-ecommerce_ci_api}"
 E2E_DB="${CI_LOCAL_E2E_DB:-ecommerce_ci_e2e}"
 BROWSER_DB="${CI_LOCAL_BROWSER_DB:-ecommerce_browser}"
 REDIS_DB_INDEX="${CI_LOCAL_REDIS_DB:-5}"
+BROWSER_REDIS_DB_INDEX="${CI_LOCAL_BROWSER_REDIS_DB:-6}"
 
 # 并发度按 CI runner（GitHub 标准 2 核）对齐，不是「自创捷径」而是同一口径：
 #   · jest：api 的 jest.config 是 maxWorkers="50%"，2 核 runner → **1 个 worker**；
@@ -352,13 +353,14 @@ postgres_user() {
 }
 
 local_redis_url() {
-  # CI 的 REDIS_URL 没有口令（service 容器没开 requirepass），本机有 → 必须带
-  local pw
+  # local_redis_url [db 序号]：CI 的 REDIS_URL 没有口令（service 容器没开 requirepass），
+  # 本机有 → 必须带口令；db 序号给 e2e / browser 各留一个，避免并行会话互相清库
+  local db_index="${1:-$REDIS_DB_INDEX}" pw
   pw="$(read_redis_pass)"
   if [ -z "$pw" ]; then
-    printf 'redis://localhost:%s/%s' "$REDIS_PORT" "$REDIS_DB_INDEX"
+    printf 'redis://localhost:%s/%s' "$REDIS_PORT" "$db_index"
   else
-    printf 'redis://:%s@localhost:%s/%s' "$pw" "$REDIS_PORT" "$REDIS_DB_INDEX"
+    printf 'redis://:%s@localhost:%s/%s' "$pw" "$REDIS_PORT" "$db_index"
   fi
 }
 
@@ -543,6 +545,11 @@ check_browser() {
       skip "端口 $port 已被占用，浏览器 e2e 需要独占 api/storefront/merchant-admin 三个端口"
     fi
   done
+
+  # 本机 redis 开了 requirepass，而 playwright 的 api webServer 会继承这里的进程环境
+  # （playwright.config.ts 里 `REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:16380'`），
+  # 不导出就会连到无口令的 URL 报 NOAUTH。CI 的 service redis 没有口令，故 CI 无需此步。
+  export REDIS_URL="$(local_redis_url "$BROWSER_REDIS_DB_INDEX")"
 
   step "npm ci"
   npm ci

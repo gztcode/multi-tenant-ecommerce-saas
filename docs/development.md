@@ -473,8 +473,12 @@ FAIL 时终端会打印末尾 30 行。脚本结束会打印一张 markdown 汇�
 - **依赖服务**：CI 用 service 容器；本机直接用 OrbStack 里已在跑的 postgres / redis / minio
   （端口 15432 / 16380 / 19000），**不另起容器**，免得和本机开发环境抢端口。
 - **Redis**：CI 的 service 容器没开 `requirepass`，本机开了 → 本机的 `REDIS_URL` 带口令
-  （运行时从容器环境变量读，脚本里不落盘），并用独立 db 序号（默认 5），
-  避免和本机开发队列互相清。
+  （运行时从容器环境变量读，脚本里不落盘），并用独立 db 序号（e2e 默认 5、browser 默认 6），
+  避免和本机开发队列、以及并行的另一个会话互相清。
+- **browser 的 `REDIS_URL`**：CI 的 browser job 一条 env 都不传（playwright 配置里
+  `REDIS_URL` 兜底成无口令地址，正好对上 service redis）。本机 redis 有口令，
+  所以脚本要把 `REDIS_URL` 导出到进程环境 —— playwright 的 api webServer 会继承它
+  （`env: apiEnv` 里的 `process.env.REDIS_URL`），不导出就会 `NOAUTH HELLO must be called…`。
 - **数据库**：CI 每个 job 独占一台 runner、一个干净库；本机顺序执行共用一套容器，
   所以给 api / e2e 各开一个独立库（`ecommerce_ci_api` / `ecommerce_ci_e2e`），
   浏览器 e2e 用仓库里写死的 `ecommerce_browser`（playwright 配置单源，脚本会核对一致性）。
@@ -492,6 +496,11 @@ FAIL 时终端会打印末尾 30 行。脚本结束会打印一张 markdown 汇�
   `CI_LOCAL_VITEST_MAX_WORKERS` / `CI_LOCAL_PLAYWRIGHT_WORKERS` 可覆盖）——
   这是**同一口径**，不是放宽：CI 上本来就只有这么多并发。
 - **MinIO**：CI 的 e2e job 用 `docker run` 起一个临时 MinIO；本机复用已在跑的那个。
+- **镜像构建要容器能出网**：`images` 四项在 `docker build` 里跑 `apk add` 与 `npm ci`，
+  CI runner 上容器直连外网；本机 OrbStack 的容器 DNS 时不时不可用（宿主代理把解析吃掉），
+  `apk` 会报 `DNS: transient error` 直接失败。脚本会先探测容器能否解析外网域名，
+  解析不了就用 `CI_LOCAL_BUILD_PROXY=http://<宿主IP>:<端口>` 指定的 HTTP 代理
+  （以 `--build-arg` 形式传进构建，等价于直连），没设这个变量则明确 SKIP 而不是假装通过。
 
 ### 结果怎么贴进 PR
 
