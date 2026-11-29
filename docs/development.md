@@ -423,6 +423,100 @@ scripts/ci-local.sh --full
 GitHub Actions 因额度 / 网络不可用时，**以本地汇总表为准**；CI 可用时仍以 CI 为准，
 本地跑只是提前发现问题。
 
+## 本地 CI 门禁（GitHub Actions 不可用时）
+
+2026-11-29 18:30 起本仓的 GitHub Actions 因**账户计费**不可用：所有 job 1–2 秒内失败、
+steps=0，注解是 `The job was not started because recent account payments have failed or
+your spending limit needs to be increased.`。在它恢复之前，用仓库里的
+`scripts/ci-local.sh` 在本机**等价复现** `.github/workflows/ci.yml` 的全部 14 项检查，
+把「本地全绿」当作合并依据。
+
+脚本的原则：**命令与步骤顺序和 ci.yml 一致**（不自创捷径、不换更宽松的等价物）；
+**环境变量值一律运行时推导**（从 ci.yml 解析或从本机容器读取，脚本里不落任何密钥字面量）；
+**失败即红**（不用 `|| true` / `continue-on-error` 吞掉任何一步）；**跑不了的一律 SKIP 并写明
+原因，不许算 PASS**。
+
+### 怎么跑
+
+```bash
+scripts/ci-local.sh                  # 静态档：api / frontend×3 / shared / docs-links / nginx / security
+scripts/ci-local.sh --full           # 追加 e2e / browser / images×4（共 14 项）
+scripts/ci-local.sh --list           # 列出全部检查项
+scripts/ci-local.sh --job api        # 只跑某一项（--job 可重复；frontend / images 是族名）
+scripts/ci-local.sh --keep           # 保留本地产物与日志（默认结束即清理）
+scripts/ci-local.sh --keep-logs      # 只保留日志
+```
+
+退出码：`0` = 全 PASS；`1` = 有 FAIL；`2` = 用法错误；`3` = 无 FAIL 但有 SKIP
+（这轮不算全绿，别当通过用）。每项检查的日志落在 `ci-local-logs/<检查项>.log`，
+FAIL 时终端会打印末尾 30 行。脚本结束会打印一张 markdown 汇总表，可直接贴进 PR。
+
+### 覆盖哪些检查
+
+| 检查项 | 对应 CI job | 复现的命令 |
+|--------|--------------|------------|
+| `api` | api | `npm ci --workspace api` → `npx prisma generate` → `npx tsc --noEmit` → `npm run lint` → `npm run test:cov` |
+| `frontend:storefront` / `:merchant-admin` / `:platform-admin` | frontend（matrix） | `npm ci --workspace <项目>` → `npx tsc --noEmit` → `npm test` → `npm run lint` → `npm run build` |
+| `shared` | shared | `npm ci --workspace @ecom/frontend-shared` → `npx tsc --noEmit` → `npm test` |
+| `docs-links` | docs-links | `shasum -a 256 -c scripts/check-docs-links.py.sha256` → `python3 scripts/check-docs-links.py --all` |
+| `nginx` | nginx | `node --test infra/nginx/prod-conf.render.test.mjs` |
+| `security` | security | `npm ci --workspaces=false --ignore-scripts` → `npx audit-ci --config .github/audit-ci.jsonc --registry=https://registry.npmjs.org` |
+| `e2e` | e2e | `npm ci --workspace api` → `npx prisma generate` → `npx prisma migrate deploy` → `npm run test:cov:e2e` |
+| `browser` | browser | `npm ci` → `npm run prisma:generate --workspace api` → `npx playwright install chromium` → `npm test --workspace @ecom/browser-e2e` |
+| `images:api` / `:storefront` / `:merchant-admin` / `:platform-admin` | images（matrix） | `docker build`（**context 一律是仓库根**）→ `docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml config` |
+
+`npm run test:cov` / `npm run test:cov:e2e` 必须带 `--coverage` 才生效，用 `npm test`
+跑等于门禁不存在 —— 脚本里用的就是带覆盖率的那条命令。
+
+### 本机与 runner 的已知差异
+
+- **依赖服务**：CI 用 service 容器；本机直接用 OrbStack 里已在跑的 postgres / redis / minio
+  （端口 15432 / 16380 / 19000），**不另起容器**，免得和本机开发环境抢端口。
+- **Redis**：CI 的 service 容器没开 `requirepass`，本机开了 → 本机的 `REDIS_URL` 带口令
+  （运行时从容器环境变量读，脚本里不落盘），并用独立 db 序号（默认 5），
+  避免和本机开发队列互相清。
+- **数据库**：CI 每个 job 独占一台 runner、一个干净库；本机顺序执行共用一套容器，
+  所以给 api / e2e 各开一个独立库（`ecommerce_ci_api` / `ecommerce_ci_e2e`），
+  浏览器 e2e 用仓库里写死的 `ecommerce_browser`（playwright 配置单源，脚本会核对一致性）。
+- **Node**：CI 用 node 24 / node 22 的最新补丁；本机用 asdf 里的 24.11.0 / 22.21.1
+  （脚本靠改 PATH 切换 —— `ASDF_NODE_VERSION` 对 asdf 无效）。
+- **npm**：CI 显式 `npm install -g npm@11`；本机两个 Node 自带的 npm 已是 11.x。
+  **npm 11 不跑 install scripts**，所以 `npx prisma generate` 必须手动补上，脚本已经补了。
+- **python**：CI 固定 3.12；本机用系统 python3（3.10），`docs-links` 一项实测一致。
+- **playwright**：CI 装 `chromium --with-deps`；macOS 没有 `--with-deps`，只装本体。
+- **并发度**：CI runner 是 2 核（api 的 `maxWorkers: "50%"` → 1 个 worker；vitest / playwright
+  按核数默认 → 2 / 1）。本机核数多，按默认并行度会开 4–8 个 worker，每个 worker 都要装一整套
+  Nest + ts-jest + Prisma query engine，把真实 I/O 拖过用例里的固定时间预算，
+  变出一堆 `Test timed out in 5000ms` 的假红（就是上面「单测冷启动偶发变红」那条，事项 #31）。
+  脚本因此显式压到与 runner 同一口径（`CI_LOCAL_JEST_MAX_WORKERS` /
+  `CI_LOCAL_VITEST_MAX_WORKERS` / `CI_LOCAL_PLAYWRIGHT_WORKERS` 可覆盖）——
+  这是**同一口径**，不是放宽：CI 上本来就只有这么多并发。
+- **MinIO**：CI 的 e2e job 用 `docker run` 起一个临时 MinIO；本机复用已在跑的那个。
+
+### 结果怎么贴进 PR
+
+脚本结尾会输出这样一张表，原样贴进 PR 描述即可：
+
+```
+| # | 检查 | 说明 | 结果 | 耗时 |
+|---|------|------|------|------|
+| 1 | `api` | 后端：类型检查 + lint + 单测（含覆盖率门禁） | ✅ PASS | 3m12s |
+```
+
+- **必须全 PASS** 才把 PR 当作已验证；有 FAIL 就按日志修；**有 SKIP 也不算通过**
+  （退出码 3），要在 PR 里写明为什么跳、谁来补。
+- 建议同时贴**反向证明**（红 → 恢复 → 绿）：临时制造一个失败，确认对应检查确实会红，
+  恢复后再跑一遍确认转绿 —— 证明这套门禁不是「怎么跑都绿」。
+
+### 清理策略
+
+- 脚本**只删自己这次跑出来的**产物：运行前就存在的 `node_modules` / `.next` / `dist` /
+  `coverage*` / `test-results` / `playwright-report` 一律保留，源码、`.git`、`.env`
+  更是不碰。
+- 日志目录 `ci-local-logs/` 默认结束即删；要留证据加 `--keep-logs`（或 `--keep` 连产物一起留）。
+- 镜像构建用 `ci-<名字>:local` 这个临时 tag，结束时删掉。
+- 磁盘紧的时候记得手动清一次：`rm -rf ci-local-logs` 与 `docker image prune -f`。
+
 ## 代码规范与 lint
 
 - **api lint 已归零**（阶段 8c），但全量 lint 仍耗时；日常只对改动文件跑
