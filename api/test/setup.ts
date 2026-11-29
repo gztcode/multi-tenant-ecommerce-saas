@@ -32,3 +32,10 @@ process.env.PAYOUT_RETRY_BASE_DELAY_MS = '100';
 if (!process.env.PAYOUT_PLATFORM_DEFAULT_CHANNEL) {
   process.env.PAYOUT_PLATFORM_DEFAULT_CHANNEL = 'fake-payout';
 }
+
+// ⚠️ **关掉订单超时兜底扫描的定时器**（阶段 12 / P0-2）——
+//    e2e 一个进程里会建多个 app 实例、共享同一个测试库，而且文件之间不清库：
+//    后台定时器（含启动即扫一次）会去动别的用例故意留成「已过期仍待支付」的订单，
+//    让本用例自己驱动的释放路径（延迟任务 / 手动 `scanOnce()`）变成「被别人抢先关掉」。
+//    需要扫描的用例**直接调 `OrderTimeoutScanService.scanOnce()`**。
+process.env.ORDER_TIMEOUT_SCAN_INTERVAL_MS = '0';

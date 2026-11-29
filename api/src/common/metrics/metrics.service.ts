@@ -45,6 +45,10 @@ const POLL_INTERVAL_MS = 15_000;
  * - **卡单 gauge**（REFUNDING / PROCESSING 超过 30 分钟的单数）：
  *   这是本系统资金安全的直接指标——正常情况下这两个数字应该恒为 0。
  *   轮询而不是事件递增：轮询天然自愈（进程重启、计数漂移都不会累积错）。
+ * - **订单超时兜底扫描计数器**（`ecommerce_orders_timeout_scanned_total` /
+ *   `ecommerce_orders_timeout_released_total`）：累计值，事件递增。
+ *   扫到数持续上涨而关掉数长期不变 = 释放路径坏了；两者都长期为 0
+ *   也可能是扫描根本没在跑（对照 `logger.debug` 的每轮输出）。
  * - **collectDefaultMetrics**：CPU / 内存 / event loop lag 等进程指标白送。
  *
  * ⚠️ **刻意不做 Prisma 逐查询计时**：`$on('query')` 事件要求把 query 级别
@@ -73,6 +77,8 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   private readonly queueDepth: Gauge<'queue' | 'state'>;
   private readonly stuckPayments: Gauge;
   private readonly stuckPayouts: Gauge;
+  private readonly orderTimeoutScanned: Counter;
+  private readonly orderTimeoutReleased: Counter;
 
   private readonly queueNames: QueueName[] = [
     PAYMENT_TIMEOUT_QUEUE,
@@ -117,6 +123,16 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
       help: 'PROCESSING 超过 30 分钟的出款单数（正常应为 0）',
       registers: [this.registry],
     });
+    this.orderTimeoutScanned = new Counter({
+      name: 'ecommerce_orders_timeout_scanned_total',
+      help: '订单超时兜底扫描累计扫到的候选订单数',
+      registers: [this.registry],
+    });
+    this.orderTimeoutReleased = new Counter({
+      name: 'ecommerce_orders_timeout_released_total',
+      help: '订单超时兜底扫描累计关闭的订单数（含延迟任务丢失的）',
+      registers: [this.registry],
+    });
   }
 
   onModuleInit(): void {
@@ -144,6 +160,24 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     const labels = { method, route, status: String(status) };
     this.httpRequests.inc(labels);
     this.httpDuration.observe(labels, durationSeconds);
+  }
+
+  /**
+   * 订单超时兜底扫描：本轮扫到多少候选单。
+   *
+   * 与 {@link recordOrderTimeoutReleased} 配对看：
+   * 「扫到但没关掉」是正常现象（延迟任务先到、或条件更新被别人抢赢），
+   * 但**扫到的量持续上涨而关掉的量长期为 0** 就说明释放路径本身坏了。
+   */
+  recordOrderTimeoutScanned(count: number): void {
+    if (count > 0) {
+      this.orderTimeoutScanned.inc(count);
+    }
+  }
+
+  /** 订单超时兜底扫描：真正关掉一单（预占已释放） */
+  recordOrderTimeoutReleased(): void {
+    this.orderTimeoutReleased.inc();
   }
 
   /** 后台轮询：队列深度 + 卡单数。任何一轮失败只跳过，绝不抛出 */
