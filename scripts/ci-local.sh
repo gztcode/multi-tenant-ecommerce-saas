@@ -630,6 +630,15 @@ run_check() {
 # ── 磁盘卫生 ───────────────────────────────────────────────────────────
 declare -a ARTIFACTS_BEFORE=()
 
+# 被 Ctrl-C 或 kill 打断时也要清产物：磁盘卫生不能因为「跑一半被杀」就作废。
+on_interrupt() {
+  trap - INT TERM
+  info ""
+  info "收到中断信号，先清理本轮产物再退出"
+  cleanup_artifacts
+  exit 130
+}
+
 snapshot_artifacts() {
   local dir name path
   for dir in "${WORKSPACE_DIRS[@]}"; do
@@ -692,6 +701,8 @@ cleanup_artifacts() {
 }
 
 # ── 主流程 ─────────────────────────────────────────────────────────────
+trap on_interrupt INT TERM
+
 snapshot_artifacts
 rm -rf "$LOG_DIR"
 mkdir -p "$LOG_DIR"
