@@ -387,6 +387,42 @@ commit `f2d0a68`）：
 - 没加 `upgrade-insecure-requests`：本机与 compose 的 MinIO 都是 `http://localhost:19000`，
   加上会把图片请求升级成 https 而全部失败。上 HTTPS 之后再考虑。
 
+## 合并前检查：文档与验证
+
+### 文档影响必填
+
+PR 正文必须包含「文档影响」一节 —— [`.github/pull_request_template.md`](../.github/pull_request_template.md)
+已内置，按模板填即可。**这一节被删掉或整节留空，PR 视为不可合并**：不是「有空再补」，
+而是合并闸门。只改测试或 CI 也**必须**写一句「仅工程内部，无需文档」，空着和没写一样。
+
+### 哪些改动必须更哪些文档
+
+| 改动类型 | 必须更新 |
+|---------|---------|
+| 新增 / 修改 / 删除 API 端点 | [`architecture.md`](architecture.md) 的端点或能力清单；能力清单尚未建立时，至少在 PR 正文写清变更，并在 [`requirements/backlog.md`](requirements/backlog.md) 挂一条「能力清单补齐」，不许默认「代码即文档」 |
+| 新增 / 修改环境变量 | [`deployment.md`](deployment.md) §3「密钥与配置」+ 对应 `.env.example`（`infra/`、`api/`、三个前端各自那份） |
+| 新增 / 修改周期任务、队列、指标 | [`architecture.md`](architecture.md)（调度周期、队列名、指标名与含义） |
+| 行为口径变更（业务规则、默认值、阈值） | [`requirements/backlog.md`](requirements/backlog.md) 记录裁决，相关运维文档（`deployment.md` / `database.md`）同步 |
+| 仅改测试 / CI | 无需文档，但 PR 的「文档影响」仍要写「仅工程内部，无需文档」 |
+
+判断标准只有一条：**读者只按现有文档操作会不会做错**。会，就必须改文档；不会，才允许写
+「无需文档」，并说明理由。死链检查（[`scripts/check-docs-links.py`](../scripts/check-docs-links.py)）
+只能证明链接没断，**证明不了「行为变了文档没跟」**，别拿它当文档影响已确认的证据。
+
+### 验证
+
+合并前在本地跑聚合检查，把汇总表贴进 PR 的「验证」一节：
+
+```bash
+scripts/ci-local.sh --full
+```
+
+若此时 `scripts/ci-local.sh` 尚不存在，按 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+中对应 job 的步骤手动执行（Node 版本、`test:cov`、环境变量照抄），并把结果贴进 PR。
+
+GitHub Actions 因额度 / 网络不可用时，**以本地汇总表为准**；CI 可用时仍以 CI 为准，
+本地跑只是提前发现问题。
+
 ## 代码规范与 lint
 
 - **api lint 已归零**（阶段 8c），但全量 lint 仍耗时；日常只对改动文件跑
