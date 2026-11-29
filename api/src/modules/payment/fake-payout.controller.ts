@@ -13,6 +13,7 @@ import {
   FakePayoutProvider,
   isFakePayoutEnabled,
 } from '../../common/payment/fake-payout.provider';
+import { FakePayoutScenarioDto } from './dto/fake-payout-scenario.dto';
 
 /**
  * 假出款网关的控制端。
@@ -37,6 +38,10 @@ import {
  *    假支付网关占着 `pay/fake/:paymentId` 这个参数路由，Express 按注册顺序匹配，
  *    将来在 `pay/fake/` 下加任何 `:param` 形式的路由都会跟它撞车。
  *    换个不共前缀的路径就彻底避开。
+ *
+ * ⚠️ **入参必须用 DTO（`FakePayoutScenarioDto`）** —— 全局 `ValidationPipe`
+ *    对内联对象类型（`metatype === Object`）**直接跳过校验**，
+ *    `{"times":"abc"}` 这类脏参数会原样进到 `armScenario()`。
  */
 @ApiTags('fake-payout')
 @Controller('pay/fake-payout')
@@ -49,21 +54,7 @@ export class FakePayoutController {
   @ApiOperation({
     summary: '假出款网关：设定接下来 N 次打款的剧本（仅本地开发）',
   })
-  failNext(
-    @Body()
-    body: {
-      /**
-       * 接下来几次失败（**确定失败**，可安全重试）。
-       *
-       * ⚠️ **阶段 6b 起语义变了**：原来失败一律可重试；现在「可重试」对应
-       *    `definitive: true`。要造「结果未知（不能重试）」用 `unknownTimes`。
-       */
-      times?: number;
-      /** 接下来几次失败且**结果未知**（超时 / 网络中断，不能自动重试） */
-      unknownTimes?: number;
-      amountOffset?: number;
-    },
-  ): {
+  failNext(@Body() body: FakePayoutScenarioDto): {
     remaining: number;
   } {
     if (!isFakePayoutEnabled()) {
