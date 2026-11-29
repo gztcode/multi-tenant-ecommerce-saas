@@ -18,6 +18,15 @@ interface ErrorBody {
 }
 
 /**
+ * 生产环境返回给客户端的租户越权文案。
+ *
+ * 必须**稳定且含糊**：不能随异常原因变化，否则「文案不同」本身就是一条
+ * 侧信道 —— 调用者能据此推断自己踩到了哪个模型、哪种查询写法。
+ * 具体原因只写日志，靠两边都有的 traceId 对上。
+ */
+const TENANT_SCOPE_PUBLIC_MESSAGE = '无权访问该数据';
+
+/**
  * 全局异常过滤器：把所有异常收敛成同一种响应体。
  *
  * 未注册这个过滤器时，NestJS 的默认错误格式是
@@ -53,10 +62,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (exception instanceof TenantScopeError) {
       // 租户越权是「代码写错了」而不是「用户请求错了」——它表示某个服务
       // 用了 findUnique/update 这类无法附加 tenantId 的方法，属于程序缺陷。
-      // 因此消息里保留了具体原因（对排障有用），同时用独立的错误码区分开。
+      // 因此日志里保留完整原因（含模型名、查询方法），排障靠它。
       status = HttpStatus.FORBIDDEN;
       code = ERROR_CODES.TENANT_SCOPE_VIOLATION;
-      message = exception.message;
+      // 生产收紧、非生产放宽：原始 message 含模型名、查询方法等实现细节，
+      // 回给生产环境的调用者等于确认「这条内部路径没带租户条件」，
+      // 可被用来探测数据模型。开发/测试仍保留原文，排障体验不变。
+      // 与 seed-guard / assertAuthSecret 的「生产收紧」风格一致。
+      message =
+        process.env.NODE_ENV === 'production'
+          ? TENANT_SCOPE_PUBLIC_MESSAGE
+          : exception.message;
       this.logger.error(`[${traceId}] 租户越权拦截：${exception.message}`);
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
