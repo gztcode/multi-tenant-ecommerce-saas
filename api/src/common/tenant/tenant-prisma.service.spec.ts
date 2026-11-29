@@ -10,6 +10,7 @@ import {
 // 与该模块其他入口对齐（这里用 void 操作符消费它，避免 unused-vars 报警）。
 void platformScope;
 import { Prisma, PrismaClient, UserRole } from '@prisma/client';
+import { createPrismaAdapter } from '../db/prisma-adapter';
 
 describe('租户隔离版 PrismaClient', () => {
   let prisma: TenantPrismaService;
@@ -369,7 +370,7 @@ describe('租户隔离版 PrismaClient', () => {
     expect(visible.map((p) => p.id)).not.toContain(product.id);
 
     // 用裸 Prisma 核对：记录仍在库里（是软删除，不是物理删除）
-    const raw = new PrismaClient();
+    const raw = new PrismaClient({ adapter: createPrismaAdapter() });
     const stillThere = await raw.product.findUnique({
       where: { id: product.id },
     });
@@ -517,7 +518,7 @@ describe('租户隔离版 PrismaClient', () => {
     ).rejects.toBeInstanceOf(TenantScopeError);
 
     // 用裸 client 核对：确实还是已软删状态，没被复活
-    const raw = new PrismaClient();
+    const raw = new PrismaClient({ adapter: createPrismaAdapter() });
     const still = await raw.product.findUnique({ where: { id: product.id } });
     expect(still?.deletedAt).not.toBeNull();
     await raw.$disconnect();

@@ -127,7 +127,9 @@ function truncateAllTables(url: string): void {
     END $$;
   `;
 
-  execSync('npx prisma db execute --schema prisma/schema.prisma --stdin', {
+  // Prisma 7 移除了 `db execute` 的 `--schema` / `--url`：连接串改由
+  // `prisma.config.ts` 的 `datasource.url` 提供（读 `DATABASE_URL`，见上面的 env）。
+  execSync('npx prisma db execute --stdin', {
     env: { ...process.env, DATABASE_URL: url },
     input: sql,
     stdio: ['pipe', 'inherit', 'inherit'],

@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../db/prisma-adapter';
 import { TenantScopeError } from './tenant-scope.error';
 import {
   RECOMMENDED_REPLACEMENT,
@@ -460,12 +461,14 @@ const tenantExtension = Prisma.defineExtension({
 //
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const _extendedTypeSource = new PrismaClient({
+  adapter: createPrismaAdapter(),
   log: process.env.NODE_ENV === 'test' ? ['error'] : ['warn', 'error'],
 }).$extends(tenantExtension);
 type ExtendedClient = typeof _extendedTypeSource;
 
 const createExtendedClient = (): ExtendedClient =>
   new PrismaClient({
+    adapter: createPrismaAdapter(),
     log: process.env.NODE_ENV === 'test' ? ['error'] : ['warn', 'error'],
   }).$extends(tenantExtension);
 

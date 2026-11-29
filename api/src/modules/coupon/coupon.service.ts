@@ -22,8 +22,8 @@ import {
   tenantContext,
 } from '../../common/tenant/tenant-context';
 import {
-  isUniqueViolation,
   rethrowIfUniqueViolation,
+  uniqueViolationTargets,
 } from '../../common/errors/unique-constraint';
 import { clampPagination } from '../../common/http/pagination';
 import type { PrismaTransaction } from '../../common/prisma/prisma-transaction';
@@ -1253,20 +1253,14 @@ export class CouponService {
    * 只有它才该静默重试；别的唯一约束冲突（如券码撞了）是有业务含义的失败，
    * 吞掉重试会掩盖真实错误。
    *
-   * ⚠️ Prisma 的 `meta.target` 可能是数组也可能是字符串，逐项判断，
-   * 不做 `String(target)`——那会把未知类型悄悄转成 `"[object Object]"`。
+   * ⚠️ 约束名的取法随 Prisma 版本变化（6 在 `meta.target`，7 在
+   * `meta.driverAdapterError.cause.constraint.index`），统一走
+   * `uniqueViolationTargets`，逐项判断，不做 `String(target)`——
+   * 那会把未知类型悄悄转成 `"[object Object]"`。
    */
   private isClaimViolation(error: unknown): boolean {
-    if (!isUniqueViolation(error)) {
-      return false;
-    }
-    const meta = (error as { meta?: { target?: unknown } }).meta;
-    const target = meta?.target;
-    const targetText = Array.isArray(target)
-      ? target.filter((p): p is string => typeof p === 'string').join(',')
-      : typeof target === 'string'
-        ? target
-        : '';
-    return targetText.includes('coupon_claims_coupon_customer_uniq');
+    return uniqueViolationTargets(error).some((target) =>
+      target.includes('coupon_claims_coupon_customer_uniq'),
+    );
   }
 }

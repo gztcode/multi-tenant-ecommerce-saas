@@ -172,7 +172,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml build
 # 1) 先起数据层
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d postgres redis minio
 
-# 2) 迁移先行（builder 镜像里带 prisma CLI）
+# 2) 迁移先行（api 镜像里带 prisma CLI：Prisma 7 起它是 dependencies）
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile tools run --rm migrate
 
 # 3) 起应用层

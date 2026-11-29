@@ -9,7 +9,7 @@
 
 | 目录 | 说明 | 端口 |
 |------|------|------|
-| `api/` | NestJS 12 + Prisma 6 + PostgreSQL 16；全局前缀 `/api/v1`，Swagger 在 `/api/docs` | 3000 |
+| `api/` | NestJS 12 + Prisma 7 + PostgreSQL 16；全局前缀 `/api/v1`，Swagger 在 `/api/docs` | 3000 |
 | `storefront/` | 消费者店铺前台（按子域名区分店铺） | 3001 |
 | `merchant-admin/` | 商家后台（中心域名，无店铺子域名） | 3002 |
 | `platform-admin/` | 平台超管后台 | 3003 |
@@ -122,11 +122,15 @@ cd infra && docker compose up -d --build
 
 - **租户隔离靠 Prisma extension**（`api/src/common/tenant/`）。新增带 `tenantId` 的模型必须登记到
   `tenant-models.ts`；启动时会扫 schema，漏登记直接启动失败。
+- **Prisma 7 起 `new PrismaClient()` 必须显式传驱动适配器**：统一用
+  `new PrismaClient({ adapter: createPrismaAdapter() })`（`api/src/common/db/prisma-adapter.ts`）。
+  配置入口是 `api/prisma.config.ts`（schema 路径 / 迁移目录 / seed / `datasource.url`）；
+  schema 里**不许**再写 `datasource.url`，CLI **不自动读 `.env`**。详见 `docs/database.md`。
 - 租户作用域模型上 **`findUnique` / `findUniqueOrThrow` / `update` / `delete` / `upsert` 会被拒绝**
   （唯一条件无法可靠附加 tenantId）。改用 `findFirst` / `updateMany` / `deleteMany` 等。
   软删模型（Product / Sku / Category / Media / Address 等）上 `delete` / `deleteMany` 也会被拒，
   改用 `updateMany` 写 `deletedAt`；禁止用 `updateMany` 把 `deletedAt` 置回 `null` 来复活记录。
-- **`tenantContext.run(...)` 的回调必须是 `async` 函数**。Prisma 6 返回 thenable，同步回调会让
+- **`tenantContext.run(...)` 的回调必须是 `async` 函数**。Prisma（6/7）返回 thenable，同步回调会让
   AsyncLocalStorage 在 SQL 执行时丢上下文 → 隔离**静默失效**，不报错。
 - 跨租户读一律 `tenantContext.run(platformScope(), ...)`；队列/定时任务没有上下文，必须用 `runForTenant()` 显式重建。
 - **`modules/billing` 绝对不能 import `modules/payment`**：会形成 `order → billing → payment → order` 的循环依赖，
@@ -148,7 +152,7 @@ cd infra && docker compose up -d --build
   先报 `P2024`，外层事务随后超时报 `P2028`。
   改法：方法接受**可选客户端参数**（`client: PrismaTransaction | TenantPrismaService = this.prisma`），
   事务内显式传 `tx`；事务外的既有调用点不用改。
-  ⚠️ **Prisma 6 的租户扩展会应用到事务客户端** —— `tx` 上照样按上下文解析作用域，
+  ⚠️ **Prisma 的租户扩展会应用到事务客户端** —— `tx` 上照样按上下文解析作用域，
   平台作用域（`tenantContext.run(platformScope(), ...)`）在 tx 上同样生效，
   所以「平台券查询必须留在事务外」是**错的**（`coupon.service.ts` 的 `findClaimableCoupon` 早就在用 tx 查平台券）。
   护栏：`api/src/common/db/tx-boundary-scanner.spec.ts` 扫全仓，新增违规即 CI 红；

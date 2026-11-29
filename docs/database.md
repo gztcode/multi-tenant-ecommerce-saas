@@ -43,6 +43,27 @@ cd api && npm run prisma:deploy
 
 改完 `schema.prisma` 要 `npx prisma generate`。
 
+### Prisma 7 的配置与客户端（升级后必读）
+
+- **配置入口是 `api/prisma.config.ts`**：schema 路径、迁移目录、`seed` 命令、
+  `datasource.url` 都在这里。Prisma 7 不再读 `package.json` 里的 `prisma` 字段，
+  CLI 也**不再自动加载 `.env`**（该文件用 Node 内置的 `process.loadEnvFile` 自己加载）。
+- **schema 里不能再写 `datasource.url`**（写 `url = env("DATABASE_URL")` 会直接
+  P1012 报错），连接串只在 `prisma.config.ts` 的 `datasource.url` 给。
+- **客户端必须显式传驱动适配器**：Prisma 7 移除了内置查询引擎，
+  `new PrismaClient()` 不再自己读连接串。所有实例化点统一走
+  `new PrismaClient({ adapter: createPrismaAdapter() })`
+  （`api/src/common/db/prisma-adapter.ts`，连接池上限对齐 Prisma 6 的默认值）。
+- `migrate dev` / `migrate reset` 不再自动 `generate`、不再自动 seed，
+  `--skip-generate` / `--skip-seed` 已移除；`db execute` 的 `--schema` / `--url`
+  也已移除（连接串同样来自 `prisma.config.ts`）。
+- 本仓继续使用 legacy 的 `prisma-client-js` generator（产物仍是 CJS），
+  这样 NestJS 应用无需切到 ESM。不要手改 `generator` 块。
+- **根 `package.json` 的 `overrides.effect` 提到 3.22.5**：prisma 7.10.1 的
+  `@prisma/config` 仍精确锁 `effect@3.20.0`，落在 `GHSA-7589-6fvf-x4pw`
+  的受影响范围（≤ 3.22.0）。等 prisma 自带的 effect 版本 ≥ 3.22.1 后，
+  这条 override 可以删掉。
+
 ⚠️ **托管数据库上需要 DBA 先装 `pg_trgm` 扩展。** 商品搜索依赖它，
 而 `CREATE EXTENSION` 需要超级用户或数据库所有者权限——RDS / Cloud SQL
 这类平台上应用用户通常不是 owner，迁移会 `permission denied` 而失败。

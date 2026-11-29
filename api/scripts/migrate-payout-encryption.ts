@@ -44,6 +44,7 @@ import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import {
   deriveFieldKey,
   decryptField,
@@ -69,7 +70,11 @@ function loadEnv(): void {
   }
 }
 
-const prisma = new PrismaClient();
+// ⚠️ **必须在建 client 之前加载 `.env`**：Prisma 7 的驱动适配器在构造时就读
+//    `DATABASE_URL`，而 Prisma 7 的客户端不再自动加载 `.env`。
+loadEnv();
+
+const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 const force = process.argv.includes('--force');
 
 /**
@@ -117,8 +122,6 @@ async function assertSelfCheckPasses(
 }
 
 async function main(): Promise<void> {
-  loadEnv();
-
   const secret = process.env.PAYOUT_ACCOUNT_ENCRYPTION_KEY ?? '';
   if (secret.length < 32) {
     throw new Error(
