@@ -360,6 +360,28 @@ commit `f2d0a68`）：
 6. 需要对照历史数据时，冷跑脚本与每轮快照的做法见本节的复现条件 ——
    关键是**每轮都清库 + 清 jest 缓存**，否则第二轮起就是热跑，测不出东西。
 
+## 前端内容安全策略（CSP）
+
+三个前端（storefront / merchant-admin / platform-admin）都用 `src/proxy.ts`（Next 16 的
+`middleware.ts` 新名字）**每请求生成一个随机 nonce**，同时写进请求头与响应头 —— Next 从
+**请求头**的 `content-security-policy` 里取 nonce，再给自己生成的内联脚本打上 `nonce` 属性。
+指令拼装是纯函数，唯一事实来源在 `packages/frontend-shared/src/csp.ts`（三端 `proxy.ts` 内容相同）。
+
+- **静态预渲染的页面拿不到 nonce**（构建期就把内联 flight 脚本烤死了），所以三端根布局声明
+  了 `export const dynamic = "force-dynamic"`。新增静态页面时如果发现页面脚本被 CSP 拦掉，
+  先查这条。
+- **`MEDIA_ORIGINS`**：媒体来源白名单（逗号分隔的 origin），进 `img-src` 与 `connect-src`。
+  商品图是原生 `<img>` 直连 `MINIO_PUBLIC_URL`，商家后台还用浏览器直接 PUT 到 MinIO 预签名 URL，
+  所以这两个指令都要放行。开发模式不配时默认 `http://localhost:19000`；**生产不配则不放行任何
+  外部来源**（图片会挂）。值写错（不是合法 http/https origin）会直接抛错，不做静默放行 ——
+  宁可起不来，也不要以为开了白名单其实没开。
+- **dev / 生产显式分支**：dev 额外放行 `'unsafe-eval'`（React 开发模式用 eval 还原服务端错误栈）
+  与 `ws://localhost:*`（HMR）。**生产分支没有 `'unsafe-eval'`**；`style-src` 的
+  `'unsafe-inline'` 是必需的（storefront 主题 CSS 用 `dangerouslySetInnerHTML` 注入 `<style>`，
+  商家后台有内联 `style` 属性），但 `script-src` 不用 `'unsafe-inline'`。
+- 没加 `upgrade-insecure-requests`：本机与 compose 的 MinIO 都是 `http://localhost:19000`，
+  加上会把图片请求升级成 https 而全部失败。上 HTTPS 之后再考虑。
+
 ## 代码规范与 lint
 
 - **api lint 已归零**（阶段 8c），但全量 lint 仍耗时；日常只对改动文件跑
