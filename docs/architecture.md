@@ -47,6 +47,30 @@
   新渠道准入规则见 [`AGENTS.md` 的「渠道配置与默认渠道」](../AGENTS.md)，
   本地如何启用假网关/沙箱见[开发指南](development.md#渠道配置与沙箱)。
 
+## 后台周期任务
+
+周期任务有两种调度形态，选哪种看**它要兜的故障是什么**：
+
+| 形态 | 先例 | 适合 |
+|------|------|------|
+| `setInterval` + `unref()` + `onModuleDestroy` 清理 | `OrderTimeoutScanService`、`MetricsService`、`MediaService` | 启动即扫一次；**不依赖 Redis**（Redis 抖动正是要兜的故障之一） |
+| 队列重复任务（`QueueService.addRepeating`，固定 jobSchedulerId） | `CompensationService`、出款/退款扫描、对账 | 多副本天然只跑一份；依赖 Redis 可用 |
+
+| 任务 | 周期 | 上限 | 说明 |
+|------|------|------|------|
+| 订单支付超时兜底扫描 | `ORDER_TIMEOUT_SCAN_INTERVAL_MS`，默认 60 秒（`0` = 关闭） | 每轮 `ORDER_TIMEOUT_SCAN_MAX_PER_ROUND`，默认 100 单 | 把「已过 `payExpiresAt` 仍是 `PENDING_PAYMENT`」的订单捡回来，复用 `OrderTimeoutService.releaseExpiredOrder()`（条件更新 + 同事务释放库存与优惠券）。**宽限期** `ORDER_TIMEOUT_SCAN_GRACE_MS`（默认 60 秒）：过期不足这么久的不处理，留给正常的延迟任务；两边都是条件更新，抢也不会错。多副本同时扫到同一单时靠条件更新判定赢家，只有赢家释放预占。查询走 `orders(status, payExpiresAt)` 索引 |
+| 支付补偿扫描（`compensate` 队列） | 10 分钟 | 每轮 100 条 | 重投未处理完的 webhook 事件；它的「补释放卡单」已**委托**给上面的兜底扫描（`releaseStuckOrders()` → `OrderTimeoutScanService.scanOnce()`），扫描与释放只有一份实现 |
+| 媒体孤儿清理 | `MEDIA_CLEANUP_INTERVAL_MS`，默认 1 小时 | 每轮 200 条 | 删掉没有记录引用的对象存储文件 |
+| 指标轮询 | 15 秒 | —— | 队列深度与卡单 gauge |
+
+指标（`/api/v1/metrics`，注册在 `api/src/common/metrics/metrics.service.ts`）：
+
+- `ecommerce_orders_timeout_scanned_total`：兜底扫描累计**扫到**的候选单数；
+- `ecommerce_orders_timeout_released_total`：兜底扫描累计**真正关掉**的单数。
+
+「扫到数一直涨、关掉数长期不动」= 释放路径坏了；两者都长期为 0 也可能是扫描没在跑
+（对照每轮一条 `logger.debug`；真正关单时打 `logger.warn`，带订单号与已超时时长）。
+
 ## 相关文档
 
 - [开发指南](development.md) —— 本地环境、测试、代码规范

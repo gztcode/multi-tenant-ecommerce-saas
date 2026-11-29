@@ -160,6 +160,24 @@ RATE_LIMIT_AUTH_RATE=10     # api 的 /api/v1/auth/，从紧
 RATE_LIMIT_AUTH_BURST=20
 ```
 
+订单支付超时的**兜底扫描**（同样不配也能起，默认值就是推荐值；
+它兜的是「下单后投的延迟任务丢了 → 订单永远停在待支付、库存与优惠券回不来」）：
+
+```bash
+# 扫描周期（毫秒），默认 60000。设 0 = 关闭扫描（仅测试用；
+# 生产关掉等于放弃这条兜底，故障时只能手工救）
+ORDER_TIMEOUT_SCAN_INTERVAL_MS=60000
+# 宽限期（毫秒），默认 60000：过期不足这么久的不处理，留给正常的延迟任务
+ORDER_TIMEOUT_SCAN_GRACE_MS=60000
+# 每轮最多处理多少单，默认 100。一轮做不完下一轮接着做，
+# 卡单积压很多时可以调大，但注意单轮会连着开事务
+ORDER_TIMEOUT_SCAN_MAX_PER_ROUND=100
+```
+
+可观测：`ecommerce_orders_timeout_scanned_total`（累计扫到）/ 
+`ecommerce_orders_timeout_released_total`（累计关掉），见
+[架构设计](architecture.md#后台周期任务)。
+
 > `PAYOUT_ACCOUNT_ENCRYPTION_KEY` 一旦投入生产**不能轮换**——
 > 轮换后已打款的出款单快照永久解不开（守卫与[开发指南](development.md)都有警告）。
 
