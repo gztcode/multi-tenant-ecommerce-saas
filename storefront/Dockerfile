@@ -15,7 +15,7 @@ RUN npm install -g npm@11
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/frontend-shared/package.json packages/frontend-shared/package.json
-COPY storefront/package.json storefront/package.json
+COPY storefront/package.json.missing storefront/package.json
 RUN npm ci --workspace storefront
 
 # ---------- 构建阶段 ----------

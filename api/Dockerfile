@@ -72,7 +72,7 @@ RUN npm ci --omit=dev --workspace api && npm cache clean --force
 # schema 与迁移历史：migrate deploy 与运行时 client 都要读它。
 COPY api/prisma ./api/prisma
 # Prisma 7 的配置入口：schema 路径、迁移目录、seed 命令、datasource URL 都在这里。
-COPY api/prisma.config.ts.missing ./api/prisma.config.ts
+COPY api/prisma.config.ts ./api/prisma.config.ts
 # 运行阶段必须重新 generate：`npm ci --omit=dev` 装的是「未经生成」的
 # @prisma/client（产物在 node_modules/.prisma 里，安装过程不会生成）。
 # 不在这里生成的话，启动时 new PrismaClient() 直接抛
