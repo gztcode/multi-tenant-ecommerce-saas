@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ValidationPipe } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import { AppModule } from '../src/app.module';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
 import { TenantPrismaService } from '../src/common/tenant/tenant-prisma.service';
@@ -457,7 +458,7 @@ describe('库存流水 (e2e)', () => {
     // （Sku 是软删除模型，delete / deleteMany 直接抛 TenantScopeError），
     // 那样只能证明扩展在拦，证明不了数据库的 Restrict 外键也在拦。
     // 这里要验证的是后者——绕过应用层，数据库本身必须拒绝。
-    const raw = new PrismaClient();
+    const raw = new PrismaClient({ adapter: createPrismaAdapter() });
     try {
       await expect(raw.sku.delete({ where: { id: sku.id } })).rejects.toThrow();
       // 删除失败后 SKU 与流水都还在

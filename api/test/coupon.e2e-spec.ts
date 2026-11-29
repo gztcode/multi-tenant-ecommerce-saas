@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import { AppModule } from '../src/app.module';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
 import { TenantPrismaService } from '../src/common/tenant/tenant-prisma.service';
@@ -157,7 +158,7 @@ describe('优惠券与满减活动 (e2e)', () => {
 
     prisma = app.get(TenantPrismaService);
     couponService = app.get(CouponService);
-    rawPrisma = new PrismaClient();
+    rawPrisma = new PrismaClient({ adapter: createPrismaAdapter() });
   });
 
   afterAll(async () => {

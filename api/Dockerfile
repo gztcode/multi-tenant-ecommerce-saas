@@ -2,8 +2,9 @@
 #
 # ⚠️ **build context 是仓库根**（compose 里 `context: ..`）：npm workspaces
 #    之后只有**根 lockfile** 一份，api 镜像要连根清单一起 COPY。
-# 依赖阶段必须装 devDependencies：`prisma generate` 与 `nest build` 都在 devDependencies 里。
-# 运行阶段只装生产依赖，镜像小得多。
+# 依赖阶段必须装 devDependencies：`nest build`（@nestjs/cli）在 devDependencies 里。
+# 运行阶段只装生产依赖，镜像小得多（`prisma` CLI 自 Prisma 7 起放进 dependencies，
+# 因为运行阶段要在容器内跑 `generate` 与 `migrate deploy`，见下）。
 
 # ---------- 依赖阶段 ----------
 FROM node:22-alpine AS deps
@@ -64,11 +65,14 @@ COPY package.json package-lock.json ./
 COPY api/package.json api/package.json
 RUN npm ci --omit=dev --workspace api && npm cache clean --force
 
-# 运行期需要 prisma CLI 来执行 `prisma migrate deploy`，全局装一份。
-RUN npm install -g prisma@6
-
+# ⚠️ **不再全局安装 prisma CLI**：`prisma` 已从 devDependencies 移进 dependencies，
+#    上面的 `npm ci --omit=dev` 会按根 lockfile 装出与 `@prisma/client` **同一版本**的
+#    CLI，`npx prisma` 直接解析到它。全局安装 `prisma@7` 虽然也能用，但版本靠手写，
+#    迟早与 @prisma/client 漂开（Prisma 对两者版本一致性很敏感）。
 # schema 与迁移历史：migrate deploy 与运行时 client 都要读它。
 COPY api/prisma ./api/prisma
+# Prisma 7 的配置入口：schema 路径、迁移目录、seed 命令、datasource URL 都在这里。
+COPY api/prisma.config.ts ./api/prisma.config.ts
 # 运行阶段必须重新 generate：`npm ci --omit=dev` 装的是「未经生成」的
 # @prisma/client（产物在 node_modules/.prisma 里，安装过程不会生成）。
 # 不在这里生成的话，启动时 new PrismaClient() 直接抛

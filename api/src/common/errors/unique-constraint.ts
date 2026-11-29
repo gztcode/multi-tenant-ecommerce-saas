@@ -17,6 +17,50 @@ export function isUniqueViolation(error: unknown): boolean {
 }
 
 /**
+ * 取出 P2002 里「撞了哪个唯一约束」的线索，统一成字符串列表。
+ *
+ * ⚠️ 错误形状随 Prisma 版本变化，**两种都要认**：
+ * - Prisma 6 及更早：`meta.target` —— 字段名数组（`['tenantId','number']`）或字符串；
+ * - Prisma 7（驱动适配器）：**没有 `meta.target`**，索引名在
+ *   `meta.driverAdapterError.cause.constraint.index`
+ *   （形如 `invoices_tenantId_number_key`）。
+ *
+ * 认不出返回空数组 —— 调用方按「不确定」保守处理，不要在这里猜。
+ */
+export function uniqueViolationTargets(error: unknown): string[] {
+  if (!isUniqueViolation(error)) {
+    return [];
+  }
+  const meta = (error as { meta?: unknown }).meta;
+  if (typeof meta !== 'object' || meta === null) {
+    return [];
+  }
+
+  const targets: string[] = [];
+  const target = (meta as { target?: unknown }).target;
+  if (typeof target === 'string') {
+    targets.push(target);
+  } else if (Array.isArray(target)) {
+    for (const part of target) {
+      if (typeof part === 'string') {
+        targets.push(part);
+      }
+    }
+  }
+
+  const index = (
+    meta as {
+      driverAdapterError?: { cause?: { constraint?: { index?: unknown } } };
+    }
+  ).driverAdapterError?.cause?.constraint?.index;
+  if (typeof index === 'string') {
+    targets.push(index);
+  }
+
+  return targets;
+}
+
+/**
  * 把 Prisma 的唯一约束冲突（P2002）翻译成 409。
  *
  * 为什么要自己处理：P2002 一路冒到全局异常过滤器会变成 500「服务器内部错误」，

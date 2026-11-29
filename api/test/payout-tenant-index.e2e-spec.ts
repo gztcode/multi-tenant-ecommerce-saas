@@ -20,6 +20,7 @@
  *    （`enable_seqscan = off` 只是加罚分，不是禁止），守卫能力不变。
  */
 import { Prisma, PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 
 /** 探针租户：只属于本用例，用完即删 */
 const PROBE_TENANT = 'payout-idx-probe';
@@ -44,7 +45,7 @@ describe('payouts 租户前缀索引（阶段 11 / P2-4）', () => {
   beforeAll(async () => {
     // ⚠️ 裸 PrismaClient：本用例要**跨租户**造数据（探针租户 + 陪衬租户），
     //    走租户扩展只会绑死在一个租户上，所以直接用原生客户端。
-    prisma = new PrismaClient();
+    prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
     await prisma.$executeRaw(Prisma.sql`
       INSERT INTO "payouts" (

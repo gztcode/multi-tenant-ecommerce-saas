@@ -1,6 +1,7 @@
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import { AppModule } from '../src/app.module';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
 import { TenantPrismaService } from '../src/common/tenant/tenant-prisma.service';
@@ -85,7 +86,7 @@ describe('落库时刻用数据库时钟（P3-1）', () => {
     addresses = app.get(AddressService);
     media = app.get(MediaService);
 
-    rawPrisma = new PrismaClient();
+    rawPrisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
     const merchant = await createMerchant(app, prisma);
     tenantId = merchant.tenantId;

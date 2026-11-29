@@ -23,6 +23,7 @@
   "overrides": {
     "@vitest/mocker": "5.1.1",
     "body-parser": "2.4.0",
+    "effect": "3.22.5",
     "multer": "2.5.0",
     "postcss": "8.5.31",
     "tinypool": "2.2.0"

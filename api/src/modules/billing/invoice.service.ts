@@ -11,7 +11,10 @@ import {
   type Invoice,
 } from '@prisma/client';
 import { TenantPrismaService } from '../../common/tenant/tenant-prisma.service';
-import { isUniqueViolation } from '../../common/errors/unique-constraint';
+import {
+  isUniqueViolation,
+  uniqueViolationTargets,
+} from '../../common/errors/unique-constraint';
 import type { PrismaTransaction } from '../../common/prisma/prisma-transaction';
 import { transactionOptions } from '../../common/db/transaction-options';
 
@@ -412,29 +415,15 @@ export class InvoiceService {
  * 撞前者 = 幂等（这个周期已经有账单了）；撞后者 = 只是号撞了，换个号就行。
  * 不区分就会把「号撞了」误判成「周期已经有账单」→ 该周期永远不出账单。
  *
- * ⚠️ `error.meta.target` 的形状在不同驱动版本下不一致：
- * Prisma 5+ 是字段名字符串数组（`['tenantId', 'number']`），
- * 但也可能是单个字符串或索引名。**全部认**，认不出就保守地
- * 当成「撞了周期那个索引」（返回 null，幂等语义更安全）。
+ * ⚠️ 约束名的取法随 Prisma 版本变化（6 在 `meta.target`，7 在
+ * `meta.driverAdapterError.cause.constraint.index`），统一走
+ * `uniqueViolationTargets`。**认不出就保守地当成「撞了周期那个索引」**
+ * （返回 null，幂等语义更安全）。
  */
 function isInvoiceNumberViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const meta = (error as { meta?: unknown }).meta;
-  if (typeof meta !== 'object' || meta === null) {
-    return false;
-  }
-  const target = (meta as { target?: unknown }).target;
-  if (typeof target === 'string') {
-    return target.includes('number');
-  }
-  if (Array.isArray(target)) {
-    return target.some(
-      (field) => typeof field === 'string' && field.includes('number'),
-    );
-  }
-  return false;
+  return uniqueViolationTargets(error).some((target) =>
+    target.includes('number'),
+  );
 }
 
 /**

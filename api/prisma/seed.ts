@@ -1,13 +1,21 @@
 import { Prisma, PrismaClient, UserRole } from '@prisma/client';
 import * as argon2 from 'argon2';
+import { loadEnvFile } from '../src/common/config/load-env';
 import {
   assertSeedAllowed,
   resolveSeedPassword,
   SeedGuardError,
   type SeedPasswordSource,
 } from '../src/common/config/seed-guard';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 
-const prisma = new PrismaClient();
+// ⚠️ **Prisma 7 的客户端不再自动加载 `.env`**，而驱动适配器在构造时就要读
+//    `DATABASE_URL` —— 必须先把 `.env` 读进 `process.env` 再建 client。
+//    通过 `prisma db seed` 跑时 CLI 已经加载过；直接 `ts-node prisma/seed.ts`
+//    或 e2e 的 globalSetup 里跑时靠这一行兜底。
+loadEnvFile();
+
+const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
 /**
  * 日志里只写口令来源，**不打印口令本身**。

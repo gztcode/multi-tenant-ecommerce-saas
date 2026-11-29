@@ -324,11 +324,12 @@ services:
 
   # 数据库迁移工具（阶段 11：部署加固）。
   #
-  # ⚠️ **为什么需要它**：api 的 runner 镜像只装生产依赖，而 prisma CLI
-  #    是 devDependency——生产容器里跑不了 `prisma migrate deploy`。
-  #    这个服务复用 api 的 **builder 阶段**（有完整 devDependencies + 源码），
-  #    平时不启动（profiles: tools），升级时显式执行：
+  # ⚠️ **为什么需要它**：迁移要在应用收到流量之前跑完。
+  #    这个服务复用 api 的 **builder 阶段**（有完整 devDependencies + 源码 +
+  #    schema + prisma.config.ts），平时不启动（profiles: tools），升级时显式执行：
   #      docker compose --profile tools run --rm migrate
+  #    注：Prisma 7 起 prisma CLI 已从 devDependencies 移进 dependencies，
+  #    runner 镜像里也能跑 migrate deploy；这里保留 builder 是为了不改既有部署流程。
   #
   # 迁移策略：**迁移先行、应用后滚**。先跑本服务把库迁到位，
   # 再重启 api（应用代码要兼容旧库结构才能安全滚动——本项目的迁移

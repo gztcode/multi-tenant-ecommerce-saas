@@ -1,4 +1,7 @@
-import { isUniqueViolation } from '../../common/errors/unique-constraint';
+import {
+  isUniqueViolation,
+  uniqueViolationTargets,
+} from '../../common/errors/unique-constraint';
 import {
   BadRequestException,
   ConflictException,
@@ -1196,22 +1199,13 @@ export class OrderService {
    * 订单号撞了 → 换一号重试；
    * 幂等键撞了 → 语义是「返回已有订单」，不能重试（重试会再建一单）。
    *
-   * ⚠️ Prisma 的 P2002 错误对象里 `meta.target` 可能是数组也可能是字符串，
-   * 这里逐项判断，不做 `String(target)`——
-   * 那会把未知类型悄悄转成 `"[object Object]"`，判断结果不可信。
+   * ⚠️ 约束名的取法统一走 `uniqueViolationTargets`（Prisma 6 在 `meta.target`、
+   * Prisma 7 在 `meta.driverAdapterError.cause.constraint.index`）。
    */
   private isOrderNoViolation(error: unknown): boolean {
-    if (!isUniqueViolation(error)) {
-      return false;
-    }
-    const meta = (error as { meta?: { target?: unknown } }).meta;
-    const target = meta?.target;
-    if (Array.isArray(target)) {
-      return target.some(
-        (part) => typeof part === 'string' && part.includes('orderNo'),
-      );
-    }
-    return typeof target === 'string' && target.includes('orderNo');
+    return uniqueViolationTargets(error).some((part) =>
+      part.includes('orderNo'),
+    );
   }
 }
 

@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ValidationPipe } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import { AppModule } from '../src/app.module';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
 import { TenantPrismaService } from '../src/common/tenant/tenant-prisma.service';
@@ -1103,7 +1104,7 @@ describe('商品 (e2e)', () => {
     // 归属。这正是需要租户条件兜底的场景：重算的子查询若不带 tenantId，
     // 这条价格 1 的 SKU 就会把 B 的商品最低价拉到 1。
     // 产品里同样的手法也覆盖了外层 p.tenantId 的那一道条件。
-    const raw = new PrismaClient();
+    const raw = new PrismaClient({ adapter: createPrismaAdapter() });
     try {
       await raw.$executeRawUnsafe(
         `INSERT INTO skus (id, "tenantId", "productId", price, stock, status, "createdAt", "updatedAt")
@@ -1892,7 +1893,7 @@ describe('规格矩阵 (e2e)', () => {
       // SOFT_DELETE_MODELS，扩展会给它合并 deletedAt: null，
       // 于是已软删的行在扩展的 client 下根本查不到——用它数「库里还留着几条」
       // 只会数到存活的那几条。
-      const raw = new PrismaClient();
+      const raw = new PrismaClient({ adapter: createPrismaAdapter() });
       const dbValues = await raw.productSpecValue.findMany({
         where: { spec: { productId: created.id } },
       });
@@ -2016,7 +2017,7 @@ describe('规格矩阵 (e2e)', () => {
     // 查库确认冲突的那次请求真的什么都没写：规格值仍是「红色」，
     // 「蓝色」从未落库——否则 409 就只是个装饰性状态码
     await asTenant(merchant.tenantId, async () => {
-      const rawValues = new PrismaClient();
+      const rawValues = new PrismaClient({ adapter: createPrismaAdapter() });
       const values = await rawValues.productSpecValue.findMany({
         where: { spec: { productId: created.id } },
       });
@@ -2074,7 +2075,7 @@ describe('规格矩阵 (e2e)', () => {
 
     // 确认上面两次越权真的没有写进去
     await asTenant(owner.tenantId, async () => {
-      const rawValues = new PrismaClient();
+      const rawValues = new PrismaClient({ adapter: createPrismaAdapter() });
       const values = await rawValues.productSpecValue.findMany({
         where: { spec: { productId: created.id } },
       });
@@ -2157,13 +2158,13 @@ describe('规格矩阵 (e2e)', () => {
     // 查库确认维度与取值确实是**软删**（记录还在，只是不再对外可见），
     // 而不是被物理删除——规格值上挂着 SKU 关联与历史库存流水的引用
     await asTenant(merchant.tenantId, async () => {
-      const raw = new PrismaClient();
+      const raw = new PrismaClient({ adapter: createPrismaAdapter() });
       const specs = await raw.productSpec.findMany({
         where: { productId: created.id },
       });
       expect(specs).toHaveLength(2);
       expect(specs.every((s) => s.deletedAt !== null)).toBe(true);
-      const rawValues = new PrismaClient();
+      const rawValues = new PrismaClient({ adapter: createPrismaAdapter() });
       const values = await rawValues.productSpecValue.findMany({
         where: { spec: { productId: created.id } },
       });

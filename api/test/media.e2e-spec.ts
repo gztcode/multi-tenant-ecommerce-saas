@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ValidationPipe } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { createPrismaAdapter } from '../src/common/db/prisma-adapter';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { AppModule } from '../src/app.module';
 import { TenantContextInterceptor } from '../src/modules/tenancy/tenant-context.interceptor';
@@ -502,7 +503,7 @@ describe('媒体上传 (e2e)', () => {
     // 必须查库确认记录**还在**，只是 deletedAt 被填上了。
     // 而且不能用 tenant 版 prisma 查——扩展会把 deletedAt: null 合并进 where，
     // 软删掉的那行本来就查不到，必须绕开扩展用原生 client 读。
-    const raw = new PrismaClient();
+    const raw = new PrismaClient({ adapter: createPrismaAdapter() });
     try {
       const rows = await raw.$queryRawUnsafe<Array<{ deletedAt: Date | null }>>(
         `SELECT "deletedAt" FROM media WHERE id = $1`,
