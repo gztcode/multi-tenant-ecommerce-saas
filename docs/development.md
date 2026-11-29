@@ -417,6 +417,9 @@ PR 正文必须包含「文档影响」一节 —— [`.github/pull_request_temp
 scripts/ci-local.sh --full
 ```
 
+若此时 `scripts/ci-local.sh` 尚不存在，按 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+中对应 job 的步骤手动执行（Node 版本、`test:cov`、环境变量照抄），并把结果贴进 PR。
+
 GitHub Actions 因额度 / 网络不可用时，**以本地汇总表为准**；CI 可用时仍以 CI 为准，
 本地跑只是提前发现问题。
 
