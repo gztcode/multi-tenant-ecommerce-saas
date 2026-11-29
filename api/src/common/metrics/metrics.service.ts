@@ -1,4 +1,9 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import {
   collectDefaultMetrics,
   Counter,
@@ -51,11 +56,17 @@ const POLL_INTERVAL_MS = 15_000;
  *
  * 卡单统计要跨所有租户 count——必须包在 `tenantContext.run(platformScope())`
  * 里跑，否则租户扩展会附加 tenantId 条件（当前没有上下文，直接抛错）。
+ * ⚠️ `run()` 的回调**必须是 async 函数**：Prisma 返回的是 PrismaPromise
+ *    （thenable），同步回调会让查询脱离 run() 的作用域、租户上下文丢失 →
+ *    TenantScopeError → 卡单指标永远上报不了。详见
+ *    `common/tenant/tenant-context.ts` 的说明。
  * 轮询是后台定时器，与请求的 AsyncLocalStorage 互不影响。
  */
 @Injectable()
 export class MetricsService implements OnModuleInit, OnModuleDestroy {
   readonly registry = new Registry();
+
+  private readonly logger = new Logger(MetricsService.name);
 
   private readonly httpRequests: Counter<'method' | 'route' | 'status'>;
   private readonly httpDuration: Histogram<'method' | 'route' | 'status'>;
@@ -139,8 +150,15 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   async poll(): Promise<void> {
     await Promise.all([
       this.pollQueues(),
-      this.pollStuckWork().catch(() => {
-        // 库不可达时指标缺一轮比进程崩溃好
+      this.pollStuckWork().catch((error: unknown) => {
+        // 库不可达时指标缺一轮比进程崩溃好，但**不能静默**：卡单 gauge 不上报
+        // 就是资金安全告警的盲区（卡住的退款 / 出款正是最该告警的事），
+        // 至少留一行 warn，下次同样的问题查得到。
+        this.logger.warn(
+          `卡单指标采集失败，本轮缺 ecommerce_payments_refunding_stuck / ecommerce_payouts_processing_stuck：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }),
     ]);
   }
@@ -166,12 +184,15 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     //    否则应用与数据库的时钟偏差会让「卡了多久」整体偏移。
     const now = await this.prisma.databaseNow();
     const threshold = new Date(now.getTime() - STUCK_THRESHOLD_MS);
-    const stuckRefunding = await tenantContext.run(platformScope(), () =>
+    // ⚠️ 回调**必须是 async 函数**：Prisma 返回的是 PrismaPromise（thenable），
+    //    真正的查询发生在 await 的那一刻。同步回调会让查询脱离 run() 的作用域，
+    //    租户上下文丢失 → TenantScopeError → 卡单指标永远上报不了。
+    const stuckRefunding = await tenantContext.run(platformScope(), async () =>
       this.prisma.payment.count({
         where: { status: 'REFUNDING', updatedAt: { lt: threshold } },
       }),
     );
-    const stuckProcessing = await tenantContext.run(platformScope(), () =>
+    const stuckProcessing = await tenantContext.run(platformScope(), async () =>
       this.prisma.payout.count({
         where: { status: 'PROCESSING', updatedAt: { lt: threshold } },
       }),
