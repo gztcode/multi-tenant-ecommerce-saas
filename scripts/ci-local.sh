@@ -573,7 +573,10 @@ resolve_build_proxy() {
     return 0
   fi
   if [ -z "$proxy" ]; then
-    skip "容器内 DNS 不可用（本机 OrbStack 无法出网），镜像构建做不了；设置 CI_LOCAL_BUILD_PROXY=http://<宿主IP>:<端口> 指向容器可达的 HTTP 代理后重试"
+    # 这里在命令替换里跑（proxy="$(resolve_build_proxy)"），stdout 会被命令替换吞掉，
+    # 所以 SKIP 原因必须写 stderr，退出码 42 与 skip() 一致。
+    printf 'SKIP: %s\n' "容器内 DNS 不可用（本机 OrbStack 无法出网），镜像构建做不了；设置 CI_LOCAL_BUILD_PROXY=http://<宿主IP>:<端口> 指向容器可达的 HTTP 代理后重试" >&2
+    return 42
   fi
   printf '%s' "$proxy"
 }
@@ -603,7 +606,8 @@ check_images() {
 # ── 单个检查项的执行入口 ───────────────────────────────────────────────
 run_check() {
   set -Eeuo pipefail
-  trap 'printf "FAIL: 命令失败（第 %s 行）：%s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+  # 退出码 42 = SKIP（跑不了），不是失败，别打 FAIL 行，免得日志与汇总表自相矛盾
+  trap 'rc=$?; if [ "$rc" -ne 42 ]; then printf "FAIL: 命令失败（第 %s 行）：%s\n" "$LINENO" "$BASH_COMMAND" >&2; fi' ERR
   case "$1" in
     api) check_api ;;
     frontend:storefront) check_frontend storefront ;;
