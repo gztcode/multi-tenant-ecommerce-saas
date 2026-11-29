@@ -35,6 +35,11 @@ cd platform-admin && cp .env.example .env && npm run dev   # :3003
 > 依赖 `vm.SourceTextModule.prototype.hasAsyncGraph`（Node 22 没有这个 API）。
 > CI 与 Docker 镜像统一 npm 11；`package.json` 的 `engines` 只做提示，不作为安装闸。
 
+> **Prisma 7**：CLI 与 `@prisma/client` 要求 Node `^20.19 || ^22.12 || >=24`（上面的基线
+> 已满足）。配置入口是 `api/prisma.config.ts`（Prisma 7 不再读 `package.json#prisma`、
+> 不再自动加载 `.env`）；所有 `new PrismaClient()` 必须传驱动适配器，见
+> `docs/database.md` 的「Prisma 7 的配置与客户端」。
+
 ### 本机端口
 
 本机标准端口被其他项目占用，本项目统一用：
