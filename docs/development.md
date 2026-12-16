@@ -24,6 +24,19 @@ cd merchant-admin && cp .env.example .env && npm run dev   # :3002
 cd platform-admin && cp .env.example .env && npm run dev   # :3003
 ```
 
+> **懒人版**：上面的 1、2 步与建库、`.env` 复制可以交给 [`scripts/setup-local.sh`](../scripts/setup-local.sh)
+> （幂等，随便重跑）。它做的事：检测 Node 24 / npm 11（优先 nvm，没有 nvm 且有免密 sudo 时装官方二进制）、
+> 仓库根跑一次 `npm install`（workspaces 全装）、`npx prisma generate`、缺失时从 `.env.example`
+> 复制**四份** `.env`（`api/` + 三个前端）、并建 `ecommerce` / `ecommerce_test` / `ecommerce_browser`
+> 三个库且各装 `pg_trgm`。
+>
+> ⚠️ **后两个库 compose 不会自动建**：`docker compose up` 只按 `POSTGRES_DB` 建开发库 `ecommerce`。
+> `ecommerce_test` 给单测与 jest e2e、`ecommerce_browser` 给浏览器 e2e（独立库，避免测试库里的历史出款
+> 快照触发账目密钥自检失败），缺了会以 P1003「database does not exist」失败。手动命令见
+> [`AGENTS.md`「PR 与合并闸门」](../AGENTS.md#pr-与合并闸门)。
+>
+> 没有 docker 时这个脚本**不会报错**，只会打印受影响的 CI job（见下一节）。
+
 > ⚠️ **npm workspaces**（阶段 11b）：仓库根是一份 lockfile + 一个
 > node_modules（依赖提升），`@ecom/frontend-shared` 以 workspace 符号链接
 > 被三端引用。跑测试/构建用 `npm test --workspace api`、
@@ -31,8 +44,11 @@ cd platform-admin && cp .env.example .env && npm run dev   # :3003
 > （二进制会沿目录树向上解析到根 node_modules/.bin）。
 
 > Node/npm 基线：Node 24 + npm 11（见仓库根 `.nvmrc`）。运行与构建也支持 Node 22，
-> 但 api 的测试需 **Node ≥ 24.9**：NestJS 12 全家是 ESM-only，Jest 走 `require(esm)`
-> 依赖 `vm.SourceTextModule.prototype.hasAsyncGraph`（Node 22 没有这个 API）。
+> 但 **api 的测试实测需要 Node ≥ 24.9**（本机实测 24.24.0 + npm 11.21.3 通过）：
+> NestJS 12 全家是 ESM-only，Jest 走 `require(esm)` 依赖
+> `vm.SourceTextModule.prototype.hasAsyncGraph`，Node 22 没有这个 API，24.0 ~ 24.8 同样没有。
+> ⚠️ `.nvmrc` 只写了主版本 `24`，`nvm install 24` 会拿到当前最新 24.x（够用），
+> 但**手工装二进制或复用旧环境时务必确认小版本 ≥ 24.9**，否则 api 单测会成片报错。
 > CI 与 Docker 镜像统一 npm 11；`package.json` 的 `engines` 只做提示，不作为安装闸。
 
 > **Prisma 7**：CLI 与 `@prisma/client` 要求 Node `^20.19 || ^22.12 || >=24`（上面的基线
@@ -49,6 +65,34 @@ cd platform-admin && cp .env.example .env && npm run dev   # :3003
 | PostgreSQL | **15432** | 5432 |
 | Redis（计划 3） | 16380 | 6379 |
 | MinIO（计划 2） | 19000 | 9000 |
+
+### 没有 Docker 时的替代路径
+
+不是每台开发机（也不是每个 CI 沙箱）都能跑 docker。**PostgreSQL 与 Redis 可以用发行版包替代，
+但必须自己搬到同一组端口上**，否则 `.env.example` 里的连接串对不上：
+
+- PostgreSQL 监听 **15432**（不是 5432），角色/密码 `ecommerce` / `ecommerce`（与 compose 的
+  `POSTGRES_USER` 一致，且该角色要能建库、装扩展）；
+- Redis 监听 **16380** 且**开 `requirepass`**，密码与 `.env.example` 的
+  `REDIS_URL=redis://:ecommerceRedis163@localhost:16380` 一致——只设端口不设密码，
+  api 会因为「Redis 要求认证」起不来；
+- 三个库 + `pg_trgm` 用 `scripts/setup-local.sh` 一次建好（见上一节）。
+
+> 版本口径：**仓库基线仍是 compose 的 PostgreSQL 16 / Redis 7**。本机实测用发行版
+> PostgreSQL 17.12 + Redis 8.0.2 跑通了单测、jest e2e 的依赖与浏览器 e2e，但这是**偏差**，
+> 不是新基线；升级基线要改 `infra/docker-compose.yml` 并重新验收，不在随手改的范围内。
+
+**MinIO 没有替代品**，这也是 e2e 在无 docker 机器上跑不起来的根因：
+
+- media e2e（18 条）会**真实 PUT** 到 `localhost:19000`，签名、HEAD 确认、孤儿清理全走真 S3 接口；
+- MinIO 社区版已经停止维护：官方镜像先后从 Docker Hub（2026-09-11）与 quay.io（2026-09-24）
+  消失，LTS 二进制下载路径 `dl.min.io` 也已整体返回 **410**；
+- 现在唯一可靠的来源是 compose 里钉住的 Chainguard 重建镜像（digest 见
+  `infra/docker-compose.yml` 的 `minio` 段），而它**只能通过 docker 拉取**。
+
+所以没有 docker 时：`e2e` job 在 [`scripts/ci-local.sh`](../scripts/ci-local.sh) 里只会标 SKIP
+（原因写「MinIO 不可用」），**不要**靠「跳过 media 套件」把 e2e 说成通过；`images` job
+（四个 Dockerfile 真构建 + prod compose 校验）同理，只能等有 docker 的环境或 CI。
 
 ### 示例账号（seed 造的）
 
@@ -206,11 +250,21 @@ cd platform-admin && npm test   # 计费与对账中转路由的白名单 + 页�
 
 e2e 与单元测试都跑在**测试库** `ecommerce_test` 上，与开发库物理隔离。
 
-> CI（`.github/workflows/ci.yml`）分六个 job：`api`（tsc + lint + 单测覆盖率门禁）、
-> `frontend` matrix（storefront / merchant-admin / platform-admin 各自 tsc + 单测 +
-> lint + build）、`shared`（tsc + 单测，`npm test --workspace @ecom/frontend-shared`）与
-> `e2e`（串行跑 `test:cov:e2e`，带 e2e 自己的覆盖率门禁；MinIO 用真容器起，
-> media 套件也在里面跑）。
+> CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）共 **9 个 job**，逐个对应一道门禁：
+>
+> | job | 门禁内容 | 依赖 |
+> |-----|---------|------|
+> | `api` | `prisma generate` → `tsc --noEmit` → 全量 lint → `test:cov`（**单测覆盖率门禁只在 `--coverage` 时生效**，用 `npm test` 等于门禁不存在） | postgres 16 + redis 7 服务容器，另装 `pg_trgm` |
+> | `frontend` | matrix（storefront / merchant-admin / platform-admin）各自 `tsc --noEmit` → 单测 → lint → `next build`（storefront 注入 `NEXT_PUBLIC_TENANT_SUBDOMAIN=demo`；三端构建都要 `AUTH_SECRET` + `AUTH_TRUST_HOST`） | 无 |
+> | `shared` | `packages/frontend-shared` 的 `tsc --noEmit` + 单测：钱（money / format-price）、令牌、鉴权这些「改错了没人会红」的逻辑 | 无 |
+> | `docs-links` | 先 `shasum -a 256 -c scripts/check-docs-links.py.sha256`，再 `python3 scripts/check-docs-links.py --all`（固定 Python 3.12）；checksum 不符与死链都让 PR 变红 | 无 |
+> | `nginx` | `node --test infra/nginx/prod-conf.render.test.mjs`：生产模板渲染、限流占位行展开、metrics 白名单；用例里的 `nginx -t` 在 runner 上真跑 | runner 自带 docker（缺 docker 时该用例内部跳过） |
+> | `images` | 四个 Dockerfile 真构建（api / storefront / merchant-admin / platform-admin，**context 都是仓库根**）+ `docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml config` 插值校验 | docker |
+> | `e2e` | 串行 `test:cov:e2e`（e2e 覆盖率门禁，阈值是只许上调的棘轮）；测试库跑迁移后执行，media 套件真实 PUT | postgres 16 + redis + 真 MinIO 容器 |
+> | `security` | 根依赖 `npm ci --workspaces=false --ignore-scripts` 后跑 `npx audit-ci --config .github/audit-ci.jsonc --registry=https://registry.npmjs.org`；只对 high / critical 卡门 | 官方 npm registry（镜像没有 audit 批量接口） |
+> | `browser` | 建独立库 `ecommerce_browser`（+ `pg_trgm`）→ `npx playwright install --with-deps chromium` → `npm test --workspace @ecom/browser-e2e`：真浏览器打真前后端的 golden path | postgres + redis + Playwright 浏览器 |
+>
+> 本地如何逐条复刻（含缺 docker / MinIO 时怎么标 SKIP）见本文末「合并前检查」。
 
 ### 单测冷启动偶发变红：并行 worker 数超出机器承受能力（事项 #31，2026-11-27）
 
@@ -411,14 +465,30 @@ PR 正文必须包含「文档影响」一节 —— [`.github/pull_request_temp
 
 ### 验证
 
-合并前在本地跑聚合检查，把汇总表贴进 PR 的「验证」一节：
+合并前在本地跑聚合检查，把末尾的汇总表贴进 PR 的「验证」一节：
 
 ```bash
 scripts/ci-local.sh --full
 ```
 
-若此时 `scripts/ci-local.sh` 尚不存在，按 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-中对应 job 的步骤手动执行（Node 版本、`test:cov`、环境变量照抄），并把结果贴进 PR。
+[`scripts/ci-local.sh`](../scripts/ci-local.sh) 按 ci.yml 的 9 个 job 逐个复刻，两种跑法：
+
+- **默认（不加参数）**：跳过 `e2e` 与 `browser` 两个重活，其余 7 个 job 照跑——日常提交够用；
+- **`--full`**：9 个 job 全跑，**合并前跑这个**。
+
+三条要记住的口径：
+
+1. **SKIP ≠ 通过**。缺 docker、MinIO、Playwright 浏览器或测试库的 job 会标 SKIP，并在「说明」列
+   写清缺什么、补哪里。汇总表可以照抄进 PR，但**不能把带 SKIP 的 job 当验证块**——要真验证就得
+   补齐前置条件重跑，或者等 CI。
+2. 脚本**不用 `|| true`** 掩盖失败：任一 job 非零退出，整体退出码就是 1，并在终端打出失败日志的尾部。
+3. 两处与 CI 的已知差异（都是本机限制，不是放宽标准）：
+   `security` 在**临时目录**装根依赖后扫描（CI 的 `npm ci --workspaces=false` 会清掉工作区的
+   `node_modules`，本地不能这么干）；env 取自 `api/.env`（本机 Redis 带 `requirepass`，
+   CI 的 service 容器没有密码）。
+
+环境还没配好时先跑 [`scripts/setup-local.sh`](../scripts/setup-local.sh)（幂等），它会把 Node/npm、
+依赖、四份 `.env`、三个库与 `pg_trgm` 一次补齐；缺 docker 的部分它只会提示，不会失败。
 
 GitHub Actions 因额度 / 网络不可用时，**以本地汇总表为准**；CI 可用时仍以 CI 为准，
 本地跑只是提前发现问题。

@@ -40,7 +40,7 @@
 |------|------|------|
 | 1 ~ 10 | 地基与身份 → 商品中心 → 交易链路 → 前端打磨 → 营销与资金链路（5a~5m）→ 渠道适配层 → 工程加固 → 资金与并发 → 技术债清理 → 事务边界收口 | ✅ 已完成并验收通过 |
 | 11 | 可观测性与生产部署加固（pino 日志、Prometheus 指标、告警 webhook、生产 TLS 与 compose override、RedisLockService） | ✅ 已完成并验收通过（[验收记录](archive/plans/2026-11-07-plan-11-observability-deploy-acceptance.md)） |
-| 11b | npm workspaces 化（根唯一 lockfile，5 个子包共用 `@ecom/frontend-shared`） | ✅ 已完成（PR #30，merge `6b1eddf`，[CI run](https://github.com/gztcode/multi-tenant-ecommerce-saas/actions/runs/42450549593)）；有实现、无设计/计划/验收归档 |
+| 11b | npm workspaces 化（根唯一 lockfile，6 个工作区：api / storefront / merchant-admin / platform-admin / packages/frontend-shared / e2e-browser；`@ecom/frontend-shared` 被三个前端引用） | ✅ 已完成（PR #30，merge `6b1eddf`，[CI run](https://github.com/gztcode/multi-tenant-ecommerce-saas/actions/runs/42450549593)）；有实现、无设计/计划/验收归档 |
 | 11c | 浏览器级 e2e（Playwright golden path） | ✅ 已完成（PR #31，merge `88583bb`，[CI run](https://github.com/gztcode/multi-tenant-ecommerce-saas/actions/runs/42452795536)）；有实现、无设计/计划/验收归档 |
 | 11d | 退货入库流程 | ✅ 已完成（PR #32，merge `9e287b3`，[CI run](https://github.com/gztcode/multi-tenant-ecommerce-saas/actions/runs/42488083335)）；有实现、无设计/计划/验收归档 |
 | 下一阶段 | **阶段 11 之后的剩余技术债**：0 项待办、6 项已放弃（留档）、6 项已裁决（留档）、1 项等业主裁决 —— 见 [`backlog.md`](backlog.md) 第二节 | ⏳ 未排期 |

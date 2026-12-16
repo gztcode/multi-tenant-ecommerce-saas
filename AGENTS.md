@@ -167,7 +167,64 @@ cd infra && docker compose up -d --build
   **不要把 P2002 原样抛出**，那会变成钱路径上的 500。
   同类的 `generateStatementNo` / `generateInvoiceNumber` 已有重试循环，但随机后缀仍只有 4 位。
 - 文案、注释、测试名、commit message 一律**简体中文**；commit 用中文 conventional commits
-  （`feat(api): ...` / `fix(front): ...`）。计划约定在当前分支 `gzt/电商项目` 直接提交，docs 改动单独 commit。
+  （`feat(api): ...` / `fix(front): ...`）。**在 feature 分支提交 → 开 PR，PR 必过 9 个 CI job**
+  才能合并（见下一节「PR 与合并闸门」）；docs 改动单独 commit 提交。
+
+## PR 与合并闸门
+
+- **提交路径**：feature 分支提交 → 开 PR → **9 个 job 全过**（SKIP 不算过，见下）→ 合并。
+  不再往长期分支（如 `gzt/电商项目`）直接提交。
+- **PR 模板**（[`.github/pull_request_template.md`](.github/pull_request_template.md)）共六节，
+  其中**四节必填**：`变更内容`、`为什么`、`文档影响`、`验证`；`影响面` 勾选与 `回滚方式` 同样不能留空。
+  **`文档影响` 删掉或整节留空 = 不可合并**，只改测试 / CI 也必须写一句「仅工程内部，无需文档」。
+  标题用中文 conventional commits 前缀（`feat` / `fix` / `docs` / `chore` / `ci` …）。
+- **文档影响映射**（判断标准只有一条：读者只按现有文档操作会不会做错）：
+
+  | 改动类型 | 必须更新 |
+  |---------|---------|
+  | 新增 / 修改 / 删除 API 端点 | `docs/architecture.md` 的端点或能力清单；清单未建立时在 PR 正文写清，并在 `docs/requirements/backlog.md` 挂一条「能力清单补齐」 |
+  | 新增 / 修改环境变量 | `docs/deployment.md` §3「密钥与配置」+ 对应 `.env.example`（`infra/`、`api/`、三个前端各自一份） |
+  | 新增 / 修改周期任务、队列、指标 | `docs/architecture.md`（调度周期、队列名、指标名与含义） |
+  | 行为口径变更（业务规则、默认值、阈值） | `docs/requirements/backlog.md` 记录裁决，`docs/deployment.md` / `docs/database.md` 同步 |
+  | 仅改测试 / CI | 无需文档，但 PR 的「文档影响」仍要写「仅工程内部，无需文档」 |
+
+  死链检查只能证明链接没断，**证明不了「行为变了文档没跟」**，别拿 docs-links 绿当文档影响已确认。
+- **9 个 CI job**（`.github/workflows/ci.yml`）：`api`（tsc + 全量 lint + `test:cov` 单测覆盖率门禁）、
+  `frontend`（三端 matrix：tsc + 单测 + lint + build）、`shared`（共享包 tsc + 单测）、
+  `docs-links`（脚本 sha256 + 死链）、`nginx`（生产模板渲染 + `nginx -t`）、
+  `images`（四个 Dockerfile 真构建 + prod compose `config`）、`e2e`（串行 `test:cov:e2e` + 真 MinIO）、
+  `security`（audit-ci）、`browser`（Playwright golden path + 独立库 `ecommerce_browser`）。
+  各 job 的详细门禁内容见 [`docs/development.md`](docs/development.md) 的测试一节。
+- **本地聚合检查**：`scripts/ci-local.sh`（默认跳过 `e2e` / `browser`，日常提交用）与
+  `scripts/ci-local.sh --full`（9 个 job 全跑，**合并前必跑**），末尾汇总表直接贴进 PR 的「验证」。
+  **SKIP ≠ 通过**：缺 docker / MinIO / Playwright 浏览器的 job 会标 SKIP 并写原因，可以照抄表格，
+  但不能当验证块；脚本不用 `|| true`，任一 job 失败整体退出码为 1。
+- **环境初始化**：`scripts/setup-local.sh`（幂等）——Node 24 / npm 11 检测安装、仓库根 `npm install`、
+  `prisma generate`、四份 `.env`、建三库 + `pg_trgm`。compose **只建开发库 `ecommerce`**，
+  另外两个要自己建（`ecommerce_browser` 缺了浏览器 e2e 会连不上库）：
+
+  ```bash
+  docker exec -i ecommerce-postgres psql -U ecommerce -d postgres -c "CREATE DATABASE ecommerce_test;"
+  docker exec -i ecommerce-postgres psql -U ecommerce -d postgres -c "CREATE DATABASE ecommerce_browser;"
+  docker exec -i ecommerce-postgres psql -U ecommerce -d ecommerce_browser -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+  ```
+
+- **docs-links 的 sha256 纪律**：`scripts/check-docs-links.py` 与 gztcode/picknote 共用同一份脚本，
+  `scripts/check-docs-links.py.sha256` 钉住其内容。**改脚本必须同步改 `.sha256`**
+  （`shasum -a 256 scripts/check-docs-links.py` 后写回），否则 PR 先红在 checksum 这一步。
+  checksum 与死链都**不许**用 `|| true` / `continue-on-error` 绕过。
+- **images / nginx 也是门禁**：`images` 会真构建四个 Dockerfile 并 `docker compose config` 校验 prod
+  override 插值，`nginx` 跑生产模板渲染测试（含真 `nginx -t`）——改 Dockerfile、compose、Nginx 模板
+  必须让这两个 job 绿；本机没 docker 时它们只能靠 CI 验，别在 PR 里写「已验证」。
+- **dependabot 与 audit-ci**：`.github/dependabot.yml` 只开 npm 生态、每周一次、`directory: /`
+  （单根 lockfile 覆盖全部工作区），commit prefix 固定 `chore(deps):` / `chore(deps-dev):`。
+  `.github/audit-ci.jsonc` 只对 **high / critical** 卡门（moderate 及以下只报告），白名单按
+  「GHSA 编号|依赖路径」写，每条都要注明放过理由与回来修的计划。security job 必须显式带
+  `--registry=https://registry.npmjs.org`：国内镜像没有 npm audit 的批量漏洞接口，会直接报
+  "Invocation of npm audit failed"。
+- **例外：dependabot 自动 PR 的正文是英文**（工具模板 "Bump x from a to b"，`dependabot.yml` 只能定制
+  commit 的 prefix / scope，改不了正文）。这类 PR **合并前必须人工改写正文**为简体中文，并补齐
+  「文档影响」「验证」两节，否则按「文档影响缺失」处理、不可合并。
 
 ## 新渠道准入
 

@@ -71,5 +71,5 @@ cd platform-admin && ([ -f .env ] || cp .env.example .env) && npm run dev   # :3
 
 ## 当前状态
 
-当前进行到**阶段 11（可观测性与生产部署加固，已完成）**，各阶段状态与技术债见
-[需求与规划](docs/requirements/README.md)。
+**阶段 11d（退货入库流程）已完成**，各阶段状态与技术债见
+[需求与规划的状态表](docs/requirements/README.md#三当前状态)。

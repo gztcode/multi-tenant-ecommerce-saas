@@ -56,7 +56,7 @@
 | 9 | 历史技术债清理（安全/运维/资金/前端文档） | [设计](specs/2026-11-04-plan-09-tech-debt-cleanup-design.md) · [计划](plans/2026-11-04-plan-09-tech-debt-cleanup.md) · [验收](plans/2026-11-04-plan-09-acceptance.md) |
 | 10 | 事务边界与连接池收口 | [设计](specs/2026-11-04-plan-10-tx-boundary-design.md) · [计划](plans/2026-11-04-plan-10-tx-boundary.md) · [验收](plans/2026-11-04-plan-10-acceptance.md) |
 | 11 | 可观测性与生产部署加固 | — · 计划见验收记录内的 Step 列表 · [验收](plans/2026-11-07-plan-11-observability-deploy-acceptance.md) |
-| 11b | npm workspaces 化 | **有实现、无设计/计划/验收归档**。证据：[根 `package.json`](../../../package.json) 的 `workspaces`（api / storefront / merchant-admin / platform-admin / packages/frontend-shared）与 [`packages/frontend-shared/package.json`](../../../packages/frontend-shared/package.json)（`private: true`）；PR #30，merge `6b1eddf` |
+| 11b | npm workspaces 化 | **有实现、无设计/计划/验收归档**。证据：[根 `package.json`](../../../package.json) 的 `workspaces`（6 个工作区：api / storefront / merchant-admin / platform-admin / packages/frontend-shared / e2e-browser）与 [`packages/frontend-shared/package.json`](../../../packages/frontend-shared/package.json)（`private: true`）；PR #30，merge `6b1eddf` |
 | 11c | 浏览器级 e2e（Playwright golden path） | **有实现、无设计/计划/验收归档**。证据：[`e2e-browser/playwright.config.ts`](../../../e2e-browser/playwright.config.ts) 与 `e2e-browser/specs/`；PR #31，merge `88583bb` |
 | 11d | 退货入库流程 | **有实现、无设计/计划/验收归档**。证据：`POST /api/v1/inventory/returns`（[`inventory.controller.ts`](../../../api/src/modules/inventory/inventory.controller.ts)）与 [`return-inventory.e2e-spec.ts`](../../../api/test/return-inventory.e2e-spec.ts)；PR #32，merge `9e287b3` |
 
